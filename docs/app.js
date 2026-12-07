@@ -195,7 +195,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='coins')loadCoins();});
 
 // Analyzer
-let recent=JSON.parse(localStorage.getItem('recent')||'["FIGHT"]');
+let recent=JSON.parse(localStorage.getItem('recent')||'["BTC"]');
 function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${s}')">${s}</button>`).join('');}
 async function runAnalyze(sym){
   sym=(sym||$('#symbol').value).toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
@@ -276,4 +276,4 @@ function renderCoins(){const q=$('#coin-search').value.toUpperCase();
   <td>${c.perp?'<span class="badge">PERP</span>':''} ${c.spot?'<span class="badge">SPOT</span>':''}</td></tr>`).join('')}</table>`;}
 $('#coin-search').oninput=renderCoins;
 
-renderRecent();renderWatch();runAnalyze('FIGHT');
+renderRecent();renderWatch();runAnalyze('BTC');

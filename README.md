@@ -22,7 +22,7 @@ scan in the background while the page is closed.
 
 ## Features
 
-- **Analyzer** — opens on FIGHT. Bullish/bearish split bar, price-level
+- **Analyzer** — opens on BTC. Bullish/bearish split bar, price-level
   probability ladder (up levels and down levels, each with % chance), both
   volume types (USDT volume = money traded, and coin volume = number of coins
   traded), funding rate, and a signal-by-signal breakdown.
@@ -64,7 +64,7 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 ## API
 
 - `GET /api/coins` — all listed coins with live price/volume
-- `GET /api/analyze?symbol=FIGHT&tf=4h` — full probability analysis
+- `GET /api/analyze?symbol=BTC&tf=4h` — full probability analysis
   (`tf` is one of `15m`, `1h`, `4h`, `1d`)
 - `GET /api/scan` — buying candidates / selling pressure lists
 - `GET /api/levels` — Level Watch groups: `justBroke`, `retesting`, `nearLevel`

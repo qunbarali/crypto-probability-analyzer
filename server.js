@@ -92,7 +92,7 @@ const server=http.createServer(async(req,res)=>{
   const json=(code,obj)=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(obj));};
   try{
     if(url.pathname==='/api/coins')return json(200,{coins:await allCoins(),note:'Binance spot USDT pairs (Gate.io spot fallback where Binance is unreachable) plus USDT perpetuals mirrored via Gate.io. Stock/index/commodity contracts filtered by denylist — a few can still slip through.'});
-    if(url.pathname==='/api/analyze'){const sym=(url.searchParams.get('symbol')||'FIGHT').toUpperCase().replace(/USDT$/,'');
+    if(url.pathname==='/api/analyze'){const sym=(url.searchParams.get('symbol')||'BTC').toUpperCase().replace(/USDT$/,'');
       const tf=['15m','1h','4h','1d'].includes(url.searchParams.get('tf'))?url.searchParams.get('tf'):'4h';
       return json(200,await analyze(sym,tf));}
     if(url.pathname==='/api/scan')return json(200,await cached('scan',120000,marketScan));
