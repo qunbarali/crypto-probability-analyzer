@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crypto Probability Analyzer</title><link rel="stylesheet" href="styles.css"></head>
+<body>
+<header><h1>Crypto Probability Analyzer</h1>
+<p class="sub">Bullish / bearish probability, price-level ladder, market scan and level watch — live public data, no API key.
+Analysis only, demo trading only, not financial advice.</p></header>
+<nav>
+<button data-tab="analyzer" class="active">Analyzer</button>
+<button data-tab="levels">Level Watch</button>
+<button data-tab="scan">Market Scan</button>
+<button data-tab="coins">All Coins</button>
+</nav>
+<main>
+<section id="tab-analyzer">
+  <form id="analyze-form"><input id="symbol" value="FIGHT" aria-label="Coin symbol" placeholder="Coin, e.g. FIGHT">
+  <select id="tf"><option>15m</option><option>1h</option><option selected>4h</option><option>1d</option></select>
+  <button type="submit">Analyze</button><button type="button" id="watch-add">Add to watchlist</button></form>
+  <div id="recent"></div><div id="result">Loading…</div>
+</section>
+<section id="tab-levels" hidden><button id="levels-refresh">Refresh Level Watch</button>
+  <h2>Breakout alerts</h2><div id="alerts"></div>
+  <h2>Watchlist</h2><div id="watchlist"></div><div id="levels">Loading…</div></section>
+<section id="tab-scan" hidden><button id="scan-refresh">Refresh Market Scan</button><div id="scan">Loading…</div></section>
+<section id="tab-coins" hidden><input id="coin-search" placeholder="Search coins…"><p id="coins-note" class="sub"></p><div id="coins">Loading…</div></section>
+</main>
+<footer>Data: USDT perpetuals via Gate.io (mirrors the Binance perp universe; Binance futures API is geo-blocked in some regions),
+spot via Binance with Gate.io fallback. Stock/index/commodity contracts are filtered by a denylist — a few can still slip through,
+so check a symbol is a real crypto token before using it. Probabilities are indicator-based estimates, never a guarantee.</footer>
+<script src="app.js"></script></body></html>

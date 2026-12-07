@@ -1,0 +1,88 @@
+# Crypto Probability Analyzer
+
+A live crypto analysis tool: type any coin and get a bullish % vs bearish %
+probability, a price-level ladder with the estimated chance of reaching each
+level, a market scan, and a level watch for support/resistance breaks.
+
+**Analysis only. Demo trading only. Not financial advice.** Probabilities are
+indicator-based estimates, never a guarantee of where price will go.
+
+## Features
+
+- **Analyzer** — opens on FIGHT. Bullish/bearish split bar, price-level
+  probability ladder (up levels and down levels, each with % chance), both
+  volume types (USDT volume = money traded, and coin volume = number of coins
+  traded), funding rate, and a signal-by-signal breakdown.
+- **14+ signals** — EMA trend, RSI, MACD, momentum, volume trend, Bollinger
+  Bands, funding rate, ADX (+DI/−DI), Stochastic, VWAP position, OBV money
+  flow, Ichimoku Tenkan/Kijun, RSI divergence, candlestick patterns,
+  support/resistance proximity, and multi-timeframe agreement across
+  15m / 1h / 4h / 1d.
+- **All Coins** — Binance spot USDT pairs plus USDT perpetuals (see data
+  sources below), live price, 24h change, both volume types, PERP/SPOT
+  badges, sorted by volume, with search. Tap a coin to analyze it.
+- **Market Scan** — Buying candidates and Selling pressure / overbought
+  lists from a live 4h scan of the most-traded coins and biggest movers,
+  each with indicator, volume and funding reasons.
+- **Level Watch** — coins that just broke a strong support/resistance level,
+  are retesting a broken level, or are near a strong level, for both support
+  and resistance. A strong level is tested at least twice; a break is a
+  closed 4h candle at least 0.25 ATR beyond the level; volume is flagged
+  confirmed at ≥1.5× the 20-candle average, or low/unconfirmed below that.
+  Near means within 0.8 ATR.
+- **Breakout alerts + watchlist** — add coins to your watchlist; new
+  confirmed breaks found by Level Watch are saved to an alerts feed in your
+  browser (localStorage). This standalone version does not send email or
+  phone notifications and does not scan in the background while closed.
+
+## Run it
+
+Requires Node.js 18 or newer. No dependencies, no build step, no API keys.
+
+```bash
+git clone https://github.com/qunbarali/crypto-probability-analyzer.git
+cd crypto-probability-analyzer
+npm start
+# open http://localhost:3000
+```
+
+Set `PORT` to use a different port: `PORT=8080 npm start`.
+
+## API
+
+- `GET /api/coins` — all listed coins with live price/volume
+- `GET /api/analyze?symbol=FIGHT&tf=4h` — full probability analysis
+  (`tf` is one of `15m`, `1h`, `4h`, `1d`)
+- `GET /api/scan` — buying candidates / selling pressure lists
+- `GET /api/levels` — Level Watch groups: `justBroke`, `retesting`, `nearLevel`
+
+## Data sources and honest limits
+
+- **Perpetuals come from Gate.io's public USDT perpetual API**, which mirrors
+  the Binance perpetual universe. Binance's own futures API is geo-blocked in
+  some regions (it returns HTTP 451), so Gate.io is used and labelled as
+  such in the UI. Prices can differ slightly from Binance.
+- **Spot** comes from Binance's public API when reachable, with Gate.io spot
+  as an automatic fallback; the All Coins note says which source was used.
+- **Non-crypto filter:** perp listings can include stock, index and
+  commodity contracts (NVDA, TSLA, SPY, OPENAI, WDC, …). These are removed
+  with a denylist, so a few can still slip through — check a symbol is a real
+  crypto token before using it.
+- **Probabilities are estimates** from indicator scoring and ATR distance,
+  not statistical forecasts and not a promise. Markets can move against any
+  reading, especially thin, leveraged, low-cap coins.
+- No trading, no orders, no account connection. This tool only reads public
+  market data.
+
+## Project layout
+
+```
+server.js          Node http server + API (no dependencies)
+lib/indicators.js  EMA, RSI, MACD, ADX, Stochastic, VWAP, OBV, Ichimoku, ATR, S/R levels
+lib/analysis.js    Signal scoring, probability ladder, Level Watch classification
+public/            Vanilla JS frontend (Analyzer, Level Watch, Market Scan, All Coins)
+```
+
+## License
+
+MIT © Qunbar Ayyaz — see [LICENSE](LICENSE).
