@@ -7,6 +7,19 @@ level, a market scan, and a level watch for support/resistance breaks.
 **Analysis only. Demo trading only. Not financial advice.** Probabilities are
 indicator-based estimates, never a guarantee of where price will go.
 
+## Live web version (free, no install)
+
+**https://qunbarali.github.io/crypto-probability-analyzer/**
+
+The `docs/` folder is a static GitHub Pages version that runs entirely in
+your browser: it fetches live public market data directly (Gate.io USDT
+perpetuals + funding, Binance spot via its public data API, both with CORS
+enabled) and does all analysis client-side. No server, no sign-up, no API
+key. It has the same Analyzer, Level Watch, Market Scan and All Coins tabs;
+watchlist and breakout alerts are saved in your browser (localStorage).
+Like the Node version, it sends no email/phone notifications and does not
+scan in the background while the page is closed.
+
 ## Features
 
 - **Analyzer** — opens on FIGHT. Bullish/bearish split bar, price-level
@@ -81,6 +94,7 @@ server.js          Node http server + API (no dependencies)
 lib/indicators.js  EMA, RSI, MACD, ADX, Stochastic, VWAP, OBV, Ichimoku, ATR, S/R levels
 lib/analysis.js    Signal scoring, probability ladder, Level Watch classification
 public/            Vanilla JS frontend (Analyzer, Level Watch, Market Scan, All Coins)
+docs/              Static GitHub Pages version (browser-only, same features)
 ```
 
 ## License
