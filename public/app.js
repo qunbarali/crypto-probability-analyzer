@@ -1,6 +1,8 @@
 'use strict';
 const $=s=>document.querySelector(s);
-const fmt=(n,d=5)=>n==null?'—':Number(n).toPrecision(d);
+const fmt=n=>{if(n==null||!isFinite(n))return '—';const a=Math.abs(n);return a>=1000?Number(n).toLocaleString(undefined,{maximumFractionDigits:2}):a>=1?Number(n).toFixed(4):a>=0.01?Number(n).toFixed(6):Number(n).toPrecision(4);};
+const safeParse=(key,fallback)=>{try{const v=JSON.parse(localStorage.getItem(key)||'null');return v==null?fallback:v;}catch(e){return fallback;}};
+const validSym=s=>/^[A-Z0-9]{1,20}$/.test(s||'');
 const money=n=>n==null?'—':'$'+Number(n).toLocaleString(undefined,{maximumFractionDigits:0});
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(path){const r=await fetch(path);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j;}
@@ -8,14 +10,15 @@ async function api(path){const r=await fetch(path);const j=await r.json();if(!r.
 // Tabs
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));
-  ['analyzer','levels','scan','revival','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
+  ['analyzer','levels','scan','revival','deep','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
   if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
 // Analyzer
-let recent=JSON.parse(localStorage.getItem('recent')||'["BTC"]');
-function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${s}')">${s}</button>`).join('');}
+let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];
+function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</button>`).join('');}
 async function analyze(sym){
-  sym=(sym||$('#symbol').value).toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
+  sym=(sym||$('#symbol').value).trim().toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
+  if(!validSym(sym)&&!/^[A-Z0-9 ]{2,30}$/.test(sym)){$('#result').textContent='Enter a valid coin symbol or name, e.g. BTC or bitcoin.';return;}
   $('#result').textContent='Analyzing '+sym+'…';
   try{const d=await api(`/api/analyze?symbol=${encodeURIComponent(sym)}&tf=${$('#tf').value}`);
     recent=[sym,...recent.filter(x=>x!==sym)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
@@ -38,19 +41,20 @@ async function analyze(sym){
 }
 const _analyzeCoin=analyze;window.analyze=sym=>{document.querySelector('[data-tab=analyzer]').click();_analyzeCoin(sym);};
 $('#analyze-form').onsubmit=e=>{e.preventDefault();analyze();};
+$('#tf').onchange=()=>analyze();
 
 // Watchlist + breakout alerts feed (saved in your browser)
-let watch=JSON.parse(localStorage.getItem('watchlist')||'[]');
-let alerts=JSON.parse(localStorage.getItem('alerts')||'[]');
+let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];
+let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];
 function saveWatch(){localStorage.setItem('watchlist',JSON.stringify(watch));renderWatch();}
-function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${s}')">${s}</span><button onclick="removeWatch('${s}')">×</button>`).join(' '):'No coins yet — add one from the Analyzer tab.';
+function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</span><button onclick="removeWatch('${esc(s)}')">×</button>`).join(' '):'No coins yet — add one from the Analyzer tab.';
   $('#alerts').innerHTML=alerts.length?alerts.slice(0,20).map(a=>`<div class="card"><b>${esc(a.symbol)}</b> broke ${esc(a.kind)} at ${fmt(a.levelPrice)} — volume ${a.volumeMultiple}× average (${a.volumeConfirmed?'confirmed':'low / unconfirmed'}), ${a.touches} touches. <span class="sub">${esc(a.time)}</span></div>`).join(''):'No breakout alerts yet. Open Level Watch or press Refresh — new confirmed breaks of watchlist and most-traded coins are saved here.';}
 window.removeWatch=s=>{watch=watch.filter(x=>x!==s);saveWatch();};
 $('#watch-add').onclick=()=>{const s=$('#symbol').value.toUpperCase().replace(/USDT$/,'');if(s&&!watch.includes(s))watch.push(s);saveWatch();alert(s+' added to watchlist');};
 
 // Level Watch
 async function loadLevels(){$('#levels').textContent='Scanning…';
-  try{const d=await api('/api/levels');
+  try{const d=await api('/api/levels'+(watch.length?'?watch='+encodeURIComponent(watch.join(',')):''));
     // save new breaks to the alerts feed
     let changed=false;
     for(const item of d.justBroke){const key=item.symbol+item.state.kind+item.state.levelPrice;
@@ -59,7 +63,7 @@ async function loadLevels(){$('#levels').textContent='Scanning…';
     if(changed)localStorage.setItem('alerts',JSON.stringify(alerts.slice(0,100)));
     renderWatch();
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Coin</th><th>Price</th><th>Level</th><th>Distance</th><th>Volume</th><th>Bullish</th><th>RSI</th></tr>
-      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a></td><td>${fmt(r.price)}</td>
+      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a></td><td>${fmt(r.price)}</td>
       <td>${r.state.levelType} ${fmt(r.state.levelPrice)} (${r.state.touches} touches)</td><td>${r.state.distanceAtr} ATR</td>
       <td>${r.state.volumeMultiple}× ${r.state.volumeConfirmed?'<span class="pos">confirmed</span>':'<span class="neg">low</span>'}</td>
       <td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
@@ -72,7 +76,7 @@ $('#levels-refresh').onclick=loadLevels;
 async function loadScan(){$('#scan').textContent='Scanning…';
   try{const d=await api('/api/scan');
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Coin</th><th>Price</th><th>24h</th><th>Bullish</th><th>RSI</th><th>Funding</th><th>Reasons</th></tr>
-      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a></td><td>${fmt(r.price)}</td>
+      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a></td><td>${fmt(r.price)}</td>
       <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h.toFixed(2)}%</td><td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td>
       <td>${r.funding==null?'—':(r.funding*100).toFixed(4)+'%'}</td><td>${r.reasons.map(esc).join('<br>')}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
     $('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} coins.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
@@ -85,19 +89,139 @@ async function loadCoins(){if(coins.length)return renderCoins();$('#coins').text
   try{const d=await api('/api/coins');coins=d.coins;$('#coins-note').textContent=`${coins.length} coins. ${d.note}`;renderCoins();}
   catch(e){$('#coins').textContent='Error: '+e.message;}}
 function renderCoins(){const q=$('#coin-search').value.toUpperCase();
-  const rows=coins.filter(c=>c.symbol.includes(q)).slice(0,300);
-  $('#coins').innerHTML=`<table><tr><th>Coin</th><th>Price</th><th>24h</th><th>USDT volume</th><th>Coin volume</th><th>Markets</th></tr>
-  ${rows.map(c=>`<tr><td><a href="#" onclick="analyze('${c.symbol}');return false">${c.symbol}</a></td><td>${fmt(c.price)}</td>
+  const matched=coins.filter(c=>c.symbol.includes(q));const rows=matched.slice(0,300);
+  $('#coins').innerHTML=`<p class="sub">Showing ${rows.length} of ${matched.length} matching coins (sorted by 24h USDT volume).</p><table><tr><th>Coin</th><th>Price</th><th>24h</th><th>USDT volume</th><th>Coin volume</th><th>Markets</th></tr>
+  ${rows.map(c=>`<tr><td><a href="#" onclick="analyze('${esc(c.symbol)}');return false">${esc(c.symbol)}</a></td><td>${fmt(c.price)}</td>
   <td class="${c.change24h>=0?'pos':'neg'}">${c.change24h==null?'—':c.change24h.toFixed(2)+'%'}</td><td>${money(c.usdtVolume)}</td>
   <td>${c.coinVolume==null?'—':Number(c.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})}</td>
   <td>${c.perp?'<span class="badge">PERP</span>':''} ${c.spot?'<span class="badge">SPOT</span>':''}</td></tr>`).join('')}</table>`;}
 $('#coin-search').oninput=renderCoins;
 
+
+// Deep Direction — evidence-based math + separate experimental astro lean
+let lastDeepText='';
+function bodyTable(title,bodies){
+  if(!bodies||!bodies.length)return '';
+  return `<h4>${title}</h4><table><tr><th>Body</th><th>Longitude</th><th>Sign</th><th>Element</th><th>Motion</th></tr>
+  ${bodies.map(b=>`<tr><td>${esc(b.name)}</td><td>${b.longitude}°</td><td>${esc(b.sign)} ${b.degreeInSign}°</td><td>${esc(b.element)}</td><td>${b.retrograde?'<b>Retrograde</b>':b.motionDegPerDay!=null?b.motionDegPerDay+'°/day':'—'}</td></tr>`).join('')}</table>`;
+}
+function aspectList(title,rows){
+  if(!rows||!rows.length)return `<h4>${title}</h4><p>None within orb.</p>`;
+  return `<h4>${title} (${rows.length})</h4><table><tr><th>Aspect</th><th>Separation</th><th>Orb</th></tr>
+  ${rows.map(a=>`<tr><td>${esc(a.a)} ${esc(a.symbol)} ${esc(a.b)} (${esc(a.aspect)})</td><td>${a.separationDeg}°</td><td>${a.orbDeg}°</td></tr>`).join('')}</table>`;
+}
+function renderDeep(d){
+  const e=d.evidence,a=d.astro,m=d.math,mk=d.market,f=d.fundamentals;
+  const ladder=(rows,cls)=>rows.map(r=>`<tr><td>${fmt(r.price)}</td><td class="${cls}">${r.chance}%</td><td>${r.touches?r.touches+' touches':'ATR step'}</td></tr>`).join('');
+  const bar=(label,bull)=>`<p><b>${label}</b></p><div class="bar"><div class="bull" style="width:${bull}%">Bullish ${bull}%</div><div class="bear" style="width:${100-bull}%">Bearish ${100-bull}%</div></div>`;
+  lastDeepText=`${d.symbol}/USDT Deep Direction — ${d.verdict}. Price ${fmt(d.price)}. Evidence-based: Bullish ${e.bullishPct}% / Bearish ${e.bearishPct}%. Astrological lean (experimental, separate): Bullish ${a.leanBullishPct}%. Combined (90% evidence + 10% astro): Bullish ${d.combined.bullishPct}%. Invalidation: ${fmt(d.invalidationLevel)}. Analysis only, not financial advice. Astrology has no scientific evidence for predicting markets.`;
+  $('#deep-result').innerHTML=`
+  <h2>${esc(d.symbol)}/USDT — ${fmt(d.price)} <span class="badge">${esc(d.source||'live data')}</span></h2>
+  <h3>Direction verdict: ${esc(d.verdict)}</h3>
+  ${bar('Evidence-based probability (technical + volume + funding + market context)',e.bullishPct)}
+  ${bar('Combined view — 90% evidence + 10% astrological lean (experimental)',d.combined.bullishPct)}
+  <p class="sub">${esc(d.combined.formula)}</p>
+  <p>Invalidation level: <b>${fmt(d.invalidationLevel)}</b> — ${esc(d.invalidationNote)}</p>
+  <button type="button" id="deep-copy">Copy result summary</button>
+  <button type="button" id="deep-share">Share result</button>
+  <div class="grid"><div><h3>Bullish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderUp,'pos')}</table></div>
+  <div><h3>Bearish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderDown,'neg')}</table></div></div>
+
+  <h3>Mathematical / technical calculations</h3>
+  <p class="sub">${esc(e.method)}</p>
+  <p>Base 16-signal bullish: <b>${e.baseSignalBullishPct}%</b> · Timeframes: ${e.timeframes?Object.entries(e.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · '):'—'}</p>
+  <table><tr><th>Adjustment</th><th>Points</th><th>Reason</th></tr>
+  ${e.adjustments.map(x=>`<tr><td>Evidence adjustment</td><td>${x.points>=0?'+':''}${x.points}</td><td>${esc(x.text)}</td></tr>`).join('')||'<tr><td colspan="3">None</td></tr>'}</table>
+  <table><tr><th>Signal</th><th>Lean</th><th>Detail</th></tr>
+  ${e.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
+  <div class="grid">
+  <div><h4>Fibonacci (90d swing ${fmt(m.fibonacci.swingLow)} → ${fmt(m.fibonacci.swingHigh)}, ${m.fibonacci.uptrend?'low first':'high first'})</h4>
+  <table><tr><th>Retracement</th><th>Price</th></tr>${m.fibonacci.retracements.map(r=>`<tr><td>${r.ratio}</td><td>${fmt(r.price)}</td></tr>`).join('')}</table>
+  <table><tr><th>Extension</th><th>Price</th></tr>${m.fibonacci.extensions.map(r=>`<tr><td>${r.ratio}</td><td>${fmt(r.price)}</td></tr>`).join('')}</table></div>
+  <div><h4>Pivot points (previous daily candle)</h4>
+  ${m.pivots?`<table><tr><th>Level</th><th>Price</th></tr>${[['R3',m.pivots.r3],['R2',m.pivots.r2],['R1',m.pivots.r1],['Pivot',m.pivots.pivot],['S1',m.pivots.s1],['S2',m.pivots.s2],['S3',m.pivots.s3]].map(([k,v])=>`<tr><td>${k}</td><td>${fmt(v)}</td></tr>`).join('')}</table>`:'<p>Unavailable.</p>'}</div></div>
+  <p>Trend regression 30d: <b>${m.regression30d?m.regression30d.slopePctPerDay+'%/day, R² '+m.regression30d.r2+', 7d trend-line '+fmt(m.regression30d.projected7d)+', 30d trend-line '+fmt(m.regression30d.projected30d):'—'}</b><br>
+  Trend regression 90d: <b>${m.regression90d?m.regression90d.slopePctPerDay+'%/day, R² '+m.regression90d.r2:'—'}</b> <span class="sub">(extrapolation, not a forecast guarantee)</span></p>
+  <p>Volatility: ATR(4h) <b>${fmt(m.volatility.atr4h)}</b> (${m.volatility.atrPctOfPrice}% of price) · Realized vol 30d annualized <b>${m.volatility.realizedVol30dAnnualizedPct}%</b> · Daily move std <b>${m.volatility.dailyMoveStdPct}%</b></p>
+  ${m.volumeProfile?`<p>Volume profile (90d): point of control <b>${fmt(m.volumeProfile.pointOfControl)}</b>, value area <b>${fmt(m.volumeProfile.valueAreaLow)} – ${fmt(m.volumeProfile.valueAreaHigh)}</b>, price vs POC ${m.volumeProfile.priceVsPocPct}%</p>`:''}
+
+  <h3>Market, volume, whales, fundamentals</h3>
+  <p>Performance: 1d ${mk.performance.change1dPct}% · 7d ${mk.performance.change7dPct}% · 30d ${mk.performance.change30dPct}% · 90d ${mk.performance.change90dPct}%</p>
+  ${mk.relativeStrength?`<p>Relative strength vs BTC: 7d ${mk.relativeStrength.vsBtc7dPct}% · 30d ${mk.relativeStrength.vsBtc30dPct}% · ${esc(mk.relativeStrength.regime)}</p>`:''}
+  <p>24h USDT volume: <b>${money(mk.meta?mk.meta.usdtVolume:null)}</b> · Coin volume: <b>${mk.meta&&mk.meta.coinVolume!=null?Number(mk.meta.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} ${esc(d.symbol)}</b> · Funding: <b>${mk.meta&&mk.meta.funding!=null?(mk.meta.funding*100).toFixed(4)+'%':'—'}</b></p>
+  ${mk.whaleProxy?`<p>Whale-size volume proxy: largest hourly candle ${money(mk.whaleProxy.largestHourlyUsdt)} (${mk.whaleProxy.largestVsMedian}× median hour), latest hour ${mk.whaleProxy.latestHourVsMedian}× median. <span class="sub">${esc(mk.whaleProxy.note)}</span></p>`:''}
+  <p>Open interest: ${mk.openInterest?`<b>${mk.openInterest.coinAmount!=null?Number(mk.openInterest.coinAmount).toLocaleString()+' '+esc(d.symbol):'—'}</b> (~${money(mk.openInterest.usdtApprox)})`:'unavailable'} <span class="sub">${esc(mk.openInterestNote)}</span></p>
+  ${f?`<p>Fundamentals (${esc(f.source)}): ${esc(f.name||d.symbol)} · Market cap <b>${money(f.marketCap)}</b> (rank ${f.marketCapRank??'—'}) · FDV ${money(f.fullyDilutedValuation)} · Circulating supply ${f.circulatingSupply!=null?Number(f.circulatingSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · Total ${f.totalSupply!=null?Number(f.totalSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · Max ${f.maxSupply!=null?Number(f.maxSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · CoinGecko ATH ${fmt(f.ath)} (${f.athChangePct!=null?Number(f.athChangePct).toFixed(1)+'% from ATH':'—'})</p>`
+     :`<p>Fundamentals: unavailable from free public data for this symbol — not invented.</p>`}
+  <p class="sub">${esc(d.fundamentalsNote)}</p>
+  ${d.history?`<p>History: first fetched daily candle ${esc(d.history.firstDataDate.slice(0,10))} (${d.history.candlesFetched} candles), fetched-history high ${fmt(d.history.fetchedHistoryHigh)}, drawdown ${d.history.drawdownFromFetchedHighPct}%. <span class="sub">${esc(d.history.note)}</span></p>`:''}
+  <h4>Market news (links — no fabricated headlines)</h4>
+  <p class="sub">${esc(d.news.note)}</p>
+  <p>${d.news.links.map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}</a>`).join(' · ')}</p>
+
+  <div class="astro-box">
+  <h3>Astrological calculations — experimental / entertainment only</h3>
+  <p><b>Astrology has no scientific evidence for predicting markets.</b> This lean is shown separately and capped at 10% of the combined view. It does not guarantee success.</p>
+  ${bar('Astrological lean (separate, experimental)',a.leanBullishPct)}
+  <p class="sub">${esc(a.score.method)} ${esc(a.accuracyNote)}</p>
+  <table><tr><th>Points</th><th>Astro reason</th></tr>
+  ${a.score.reasons.map(r=>`<tr><td>${r.points>=0?'+':''}${r.points}</td><td>${esc(r.text)}</td></tr>`).join('')}</table>
+  <p>Moon phase now: <b>${esc(a.moonPhase.phaseName)}</b>, ${a.moonPhase.illuminationPct}% illuminated, age ${a.moonPhase.ageDays} days, ${a.moonPhase.waxing?'waxing':'waning'}.</p>
+  ${bodyTable('Current planetary positions (approximate, tropical zodiac)',a.bodies)}
+  ${aspectList('Current major aspects',a.aspects)}
+  ${a.natal?`<h4>Launch / birth chart parameters</h4>
+  <p>Launch date used: <b>${esc(a.natal.date.slice(0,10))}</b><br><span class="sub">Source: ${esc(a.natal.basis)}</span></p>
+  <p>Moon phase at launch: <b>${esc(a.natal.moonPhaseAtLaunch.phaseName)}</b>, ${a.natal.moonPhaseAtLaunch.illuminationPct}% illuminated.</p>
+  <p class="sub">${esc(a.natal.ascendantAndHouses)}</p>
+  ${bodyTable('Natal positions at launch date (approximate)',a.natal.bodies)}
+  ${aspectList('Natal aspects',a.natal.natalAspects)}
+  ${aspectList('Current transits aspecting natal positions',a.transitAspects)}
+  ${a.planetaryCycles?`<h4>Planetary cycles since launch</h4>
+  <p>Age: <b>${a.planetaryCycles.ageYears} years</b> (${a.planetaryCycles.ageDays} days) · Next solar return (launch anniversary) approx: <b>${esc(a.planetaryCycles.nextSolarReturnApprox.slice(0,10))}</b></p>
+  <table><tr><th>Planet cycle</th><th>Period</th><th>Returns completed</th><th>Cycle position</th><th>Next return approx</th></tr>
+  ${a.planetaryCycles.cycles.map(c=>`<tr><td>${esc(c.planet)}</td><td>${c.periodYears} years</td><td>${c.returnsCompleted}</td><td>${c.cycleFractionPct}%</td><td>${esc(c.nextReturnApprox.slice(0,10))}</td></tr>`).join('')}</table>`:''}
+  `:'<p>No launch/first-data date available, so no natal chart was invented.</p>'}
+  <h4>Upcoming dates to watch (next 30–90 days, approximate)</h4>
+  <table><tr><th>Date</th><th>Event</th><th>Kind</th></tr>
+  ${d.upcomingDatesToWatch.map(ev=>`<tr><td>${esc(ev.date.slice(0,10))}</td><td>${esc(ev.event)}</td><td>${esc(ev.kind)}</td></tr>`).join('')}</table>
+  </div>
+
+  <h3>Risks</h3><ul>${d.risks.map(r=>`<li>${esc(r)}</li>`).join('')}</ul>
+  <p class="sub">${esc(d.disclaimer)}</p>`;
+  const copyBtn=$('#deep-copy');
+  if(copyBtn)copyBtn.onclick=async()=>{
+    try{await navigator.clipboard.writeText(lastDeepText);copyBtn.textContent='Copied ✅';}
+    catch(e){const ta=document.createElement('textarea');ta.value=lastDeepText;document.body.appendChild(ta);ta.select();
+      try{document.execCommand('copy');copyBtn.textContent='Copied ✅';}catch(e2){copyBtn.textContent='Copy failed — select the text manually';}
+      ta.remove();}
+  };
+  const shareBtn=$('#deep-share');
+  if(shareBtn)shareBtn.onclick=async()=>{
+    if(navigator.share){try{await navigator.share({title:d.symbol+' Deep Direction',text:lastDeepText,url:location.href});}catch(e){}}
+    else if(copyBtn)copyBtn.click();
+  };
+}
+
+async function loadDeep(){
+  const q=$('#deep-symbol').value.trim()||'BTC';
+  $('#deep-result').textContent='Deep analyzing '+q+' — math, fundamentals, launch chart and transits…';
+  try{const d=await api('/api/deep?symbol='+encodeURIComponent(q));
+    $('#deep-symbol').value=d.symbol;renderDeep(d);}
+  catch(e){$('#deep-result').textContent='Error: '+e.message;}
+}
+$('#deep-form').onsubmit=e=>{e.preventDefault();loadDeep();};
+$('#deep-symbol').addEventListener('focus',async()=>{
+  if(coins.length)return;
+  try{const d=await api('/api/coins');coins=d.coins;
+    $('#coin-suggestions').innerHTML=coins.slice(0,500).map(c=>`<option value="${esc(c.symbol)}">`).join('');}catch(e){}
+});
+window.deepAnalyze=sym=>{document.querySelector('[data-tab=deep]').click();$('#deep-symbol').value=sym;loadDeep();};
+
 // Dead Coin Revival / Top Gainers + browser notifications + PWA install
 function revivalTable(title,rows,full){
   if(!rows.length)return `<h3>${title} (0)</h3><p>None right now.</p>`;
   return `<h3>${title} (${rows.length})</h3><table class="revival"><tr><th>Coin</th><th>Price</th><th>24h</th><th>Volume (USDT / coin)</th><th>Volume surge</th><th>Recent high</th>${full?'<th>Revival score</th><th>Reasons</th>':''}</tr>
-  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}<br><span class="sub">gainer #${r.gainRank??'—'}</span></td>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}<br><span class="sub">gainer #${r.gainRank??'—'}</span></td>
   <td>${fmt(r.price)}</td><td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':'+'+r.change24h.toFixed(2)+'%'}</td>
   <td>${money(r.usdtVolume)}<br><span class="sub">${r.coinVolume==null?'—':Number(r.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${r.symbol}</span></td>
   <td>${r.volumeMultiple==null?'—':'<b>'+r.volumeMultiple+'×</b> prior avg'}${full&&r.priorAvgDailyVolume!=null?`<br><span class="sub">was ~${money(r.priorAvgDailyVolume)}/day</span>`:''}</td>
@@ -109,7 +233,7 @@ function earlyTable(rows){
   return `<h3>Early activity — dead coins waking up (${rows.length})</h3>
   <p class="sub">First 15m volume/activity in dead or quiet coins, before the top gainers page. Whale-size = one 15m candle with whale-size notional vs the coin's quiet average (volume proxy only, not verified whale-wallet tracking).</p>
   <table class="revival"><tr><th>Coin</th><th>Stage</th><th>Price</th><th>Move so far</th><th>15m volume spike</th><th>Volume (USDT / coin)</th><th>Early score</th><th>Reasons</th></tr>
-  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}${r.whaleSize?'<br><span class="badge">WHALE-SIZE VOLUME</span>':''}</td>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}${r.whaleSize?'<br><span class="badge">WHALE-SIZE VOLUME</span>':''}</td>
   <td><b>${esc(r.stage)}</b></td><td>${fmt(r.price)}</td>
   <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':(r.change24h>=0?'+':'')+r.change24h.toFixed(2)+'%'} 24h<br><span class="sub">${r.move1hPct>=0?'+':''}${r.move1hPct}% last hour</span></td>
   <td><b>${r.spikeMultiple}×</b> quiet 15m avg<br><span class="sub">peak candle ${money(r.peakCandleUsdt)} · was ~${money(r.quietBaseline15mUsdt)}/15m (~${money(r.priorDailyEstUsdt)}/day)</span></td>

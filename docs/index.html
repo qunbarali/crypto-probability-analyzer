@@ -3,13 +3,14 @@
 <title>Crypto Probability Analyzer</title><meta name="theme-color" content="#0b1220"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon.svg"><link rel="apple-touch-icon" href="icons/icon.svg"><link rel="stylesheet" href="styles.css"></head>
 <body>
 <header><h1>Crypto Probability Analyzer</h1>
-<p class="sub">Bullish / bearish probability, price-level ladder, market scan and level watch — live public data, no API key.
+<p class="sub">Bullish / bearish probability, price-level ladder, Deep Direction (math + separate experimental astro lean), market scan and level watch — live public data, no API key.
 Analysis only, demo trading only, not financial advice. This is the free static web version — it runs entirely in your browser, no server, no sign-up.</p></header>
 <nav>
 <button data-tab="analyzer" class="active">Analyzer</button>
 <button data-tab="levels">Level Watch</button>
 <button data-tab="scan">Market Scan</button>
 <button data-tab="revival">Revival / Gainers</button>
+<button data-tab="deep">Deep Direction</button>
 <button data-tab="coins">All Coins</button>
 </nav>
 <main>
@@ -32,6 +33,14 @@ Analysis only, demo trading only, not financial advice. This is the free static 
   <button id="install-app" hidden>Install app</button>
   <p id="notify-status" class="sub"></p>
   <div id="revival">Loading…</div>
+</section>
+<section id="tab-deep" hidden>
+  <h2>Deep Direction — mathematical + astrological calculations</h2>
+  <p class="sub">Type a token/coin name or symbol (e.g. BTC, bitcoin, FIGHT). The tool combines mathematical/technical calculations, fundamentals, market context, volume and whale-size volume proxy, with <b>original astrological calculations</b> from the coin's launch date (natal positions/aspects, moon phase at launch, current transits, planetary cycles/returns, upcoming transit dates). <b>Astrology has no scientific evidence for predicting markets</b> — the astro lean is experimental/entertainment, shown separately and capped at 10% of the combined view. Exact launch time/location are usually unknown, so Ascendant/houses are not invented.</p>
+  <form id="deep-form"><input id="deep-symbol" value="BTC" list="coin-suggestions" aria-label="Coin name or symbol" placeholder="Coin name or symbol, e.g. BTC or bitcoin">
+  <datalist id="coin-suggestions"></datalist>
+  <button type="submit">Deep analyze</button></form>
+  <div id="deep-result">Enter a coin and press Deep analyze.</div>
 </section>
 <section id="tab-coins" hidden><input id="coin-search" placeholder="Search coins…"><p id="coins-note" class="sub"></p><div id="coins">Loading…</div></section>
 </main>

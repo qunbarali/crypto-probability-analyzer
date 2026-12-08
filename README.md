@@ -15,7 +15,7 @@ The `docs/` folder is a static GitHub Pages version that runs entirely in
 your browser: it fetches live public market data directly (Gate.io USDT
 perpetuals + funding, Binance spot via its public data API, both with CORS
 enabled) and does all analysis client-side. No server, no sign-up, no API
-key. It has the same Analyzer, Level Watch, Market Scan, Revival / Gainers and All Coins tabs;
+key. It has the same Analyzer, Level Watch, Market Scan, Revival / Gainers, Deep Direction and All Coins tabs;
 watchlist and breakout alerts are saved in your browser (localStorage).
 Browser notifications (see below) work while the page/app is open or
 installed and running; like the Node version, it sends no email notifications
@@ -27,11 +27,52 @@ and cannot alert when fully closed (no push server).
   probability ladder (up levels and down levels, each with % chance), both
   volume types (USDT volume = money traded, and coin volume = number of coins
   traded), funding rate, and a signal-by-signal breakdown.
-- **14+ signals** — EMA trend, RSI, MACD, momentum, volume trend, Bollinger
+- **16 signals** — EMA trend, RSI, MACD, momentum, volume trend, Bollinger
   Bands, funding rate, ADX (+DI/−DI), Stochastic, VWAP position, OBV money
   flow, Ichimoku Tenkan/Kijun, RSI divergence, candlestick patterns,
   support/resistance proximity, and multi-timeframe agreement across
   15m / 1h / 4h / 1d.
+- **Deep Direction — mathematical + astrological calculations** — type a
+  token/coin name or symbol (e.g. `BTC`, `bitcoin`, `FIGHT`; name search and
+  suggestions included) for a full direction read:
+  - *Evidence-based probability* from the 16 technical signals plus capped
+    adjustments for relative strength vs BTC, 30-day log-price trend
+    regression (slope, R², trend-line projection), volume-profile point of
+    control, and whale-size volume proxy; Fibonacci retracement/extension
+    from the 90-day swing, classic pivot points, ATR/realized volatility,
+    multi-timeframe agreement, probability ladder and an invalidation level.
+  - *Market/fundamentals* from free public data: CoinGecko market cap, rank,
+    FDV, circulating/total/max supply and ATH (CORS-enabled, no key; symbol
+    match chosen by highest market cap, unavailable values are said so, never
+    invented), Gate.io open-interest proxy, both USDT and coin volume,
+    funding, performance vs BTC. Market news is provided as labelled search
+    links only — no reliable free CORS news API without a key was verified
+    (CryptoCompare returned 401), so no headlines are fabricated.
+  - *Original astrological calculations, computed mathematically in code*
+    (`lib/astro.js`, no API key): Sun/Moon ecliptic longitudes (low-precision
+    Meeus-style formulas), moon phase/illumination, Mercury–Neptune
+    longitudes from JPL Keplerian elements (heliocentric → geocentric),
+    zodiac signs/elements, major aspects with orbs, Mercury retrograde from
+    apparent motion, and upcoming moon phases, sign ingresses, Mercury
+    retrograde start/end and exact aspects over the next 30–90 days. The
+    coin's **launch date is used as its birth date**: CoinGecko
+    `genesis_date` first (e.g. BTC 2009-01-03), then CoinGecko listing
+    timestamp, then the first fetched exchange candle — each labelled with
+    its source, and the last is an approximate proxy, not a verified launch.
+    Natal Sun/Moon/planet longitudes and signs, natal aspects, moon phase at
+    launch, current transits aspecting natal positions, planetary
+    cycles/returns since launch (Jupiter ~11.86y, Saturn ~29.45y, etc.),
+    next solar return, and upcoming transit-aspect dates are all computed.
+    Exact launch time/location are usually unknown, so **Ascendant and
+    houses are unavailable and are not invented**; date-only launches also
+    make the natal Moon approximate (Moon moves ~13°/day). Positions are
+    approximate (arcminutes to a fraction of a degree; event dates within
+    about a day), tropical zodiac.
+  - **Honesty:** astrology has no scientific evidence for predicting
+    markets. The astrological lean is experimental/entertainment, shown
+    **separately** from the evidence-based probability, and capped at **10%**
+    of the combined view (90% evidence + 10% astro, formula stated in the
+    UI). It does not guarantee success. Copy/share result summary included.
 - **All Coins** — Binance spot USDT pairs plus USDT perpetuals (see data
   sources below), live price, 24h change, both volume types, PERP/SPOT
   badges, sorted by volume, with search. Tap a coin to analyze it.
@@ -92,7 +133,7 @@ and cannot alert when fully closed (no push server).
   Settings → Site settings → Notifications) and set this site to
   **Allow**. 3) Check Android Settings → Apps → Chrome → Notifications is
   on and not silenced, and Do Not Disturb is off. 4) Reload the page once
-  after updating so the new service worker (cache `crypto-analyzer-v3`)
+  after updating so the new service worker (cache `crypto-analyzer-v4`)
   takes over, then test again. The status line under the buttons reports
   the last check and any notification error instead of failing silently.
 - **Installable app (PWA)** — both versions are Chrome-installable
@@ -124,7 +165,8 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 - `GET /api/analyze?symbol=BTC&tf=4h` — full probability analysis
   (`tf` is one of `15m`, `1h`, `4h`, `1d`)
 - `GET /api/scan` — buying candidates / selling pressure lists
-- `GET /api/levels` — Level Watch groups: `justBroke`, `retesting`, `nearLevel`
+- `GET /api/levels?watch=BTC,FIGHT` — Level Watch groups: `justBroke`, `retesting`, `nearLevel` (watchlist coins included in the scan pool)
+- `GET /api/deep?symbol=BTC` — Deep Direction: evidence-based probability, math (Fibonacci, pivots, regression, volatility, volume profile), fundamentals, launch-date astrological calculations (natal/transits/cycles/upcoming dates, astro lean separate, max 10% of combined)
 - `GET /api/revival` — Early Activity list (dead coins waking up, 15m spike/whale-size volume, early score) + Dead Coin Revival list + Top Gainers
 
 ## Data sources and honest limits
@@ -143,6 +185,15 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 - **Probabilities are estimates** from indicator scoring and ATR distance,
   not statistical forecasts and not a promise. Markets can move against any
   reading, especially thin, leveraged, low-cap coins.
+- **Astrology is experimental/entertainment only.** Astronomical positions
+  are computed approximately in code, but astrology has no scientific
+  evidence for predicting markets and does not guarantee success. The astro
+  lean is kept separate from the evidence-based probability and capped at
+  10% of the combined view.
+- **Fundamentals/launch dates** come from CoinGecko's free public API
+  (CORS-enabled, no key, may be delayed or rate-limited). Genesis/listing
+  dates are as reported there; where unavailable, the first fetched exchange
+  candle is used and labelled an approximate proxy.
 - No trading, no orders, no account connection. This tool only reads public
   market data.
 
@@ -153,6 +204,8 @@ server.js          Node http server + API (no dependencies)
 lib/indicators.js  EMA, RSI, MACD, ADX, Stochastic, VWAP, OBV, Ichimoku, ATR, S/R levels
 lib/analysis.js    Signal scoring, probability ladder, Level Watch classification
 lib/revival.js     Early Activity + Dead Coin Revival / Top Gainers detection and scoring
+lib/astro.js       Astronomical positions/aspects/cycles computed in code (experimental astro lean)
+lib/deep.js        Deep Direction: math, fundamentals context, evidence vs astro probability
 public/            Vanilla JS frontend + PWA (manifest, service worker, icons)
 docs/              Static GitHub Pages version (browser-only, same features, PWA)
 ```

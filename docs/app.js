@@ -134,12 +134,13 @@ async function candles(symbol,interval,limit=200){
   return{source:'Gate.io spot',candles:rows.map(r=>({t:+r[0],quoteVolume:+r[1],c:+r[2],h:+r[3],l:+r[4],o:+r[5],volume:+r[6]}))};
 }
 async function analyzeSymbol(symbol,tf='4h'){
-  const coins=await allCoins().catch(()=>[]);const meta=coins.find(c=>c.symbol===symbol)||null;
+  const resolved=await resolveSymbol(symbol);symbol=resolved.symbol;
+  const coins=resolved.coins;const meta=coins.find(c=>c.symbol===symbol)||null;
   const main=await candles(symbol,tf);
   const result=analyzeCandles(main.candles,{funding:meta?meta.funding:null});
   const timeframes={};
-  for(const t of['15m','1h','4h','1d']){try{const d=t===tf?main:await candles(symbol,t,150);
-    const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};}catch(e){}}
+  await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{const d=t===tf?main:await candles(symbol,t,150);
+    const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};}catch(e){}}));
   const tfVals=Object.values(timeframes).map(x=>x.bullish);
   if(tfVals.length){const agree=tfVals.filter(v=>(v>=50)===(result.bullish>=50)).length;
     result.signals.push({name:'Multi-timeframe agreement',vote:(agree/tfVals.length-0.5)*2*(result.bullish>=50?1:-1),weight:2,
@@ -327,9 +328,546 @@ async function revivalScanRaw(){const coins=await allCoins();
 const revivalScan=()=>cached('revival',90000,revivalScanRaw);
 
 
+// ---- Astrological calculations (same code as lib/astro.js) ----
+/* Astronomical positions computed in code (no API key).
+   Sun/Moon: low-precision Meeus-style formulas. Planets: JPL Keplerian
+   elements (J2000 + rates/century), heliocentric -> geocentric ecliptic
+   longitude. Accuracy is approximate (arcminutes to a fraction of a degree
+   for the outer planets) — good enough for sign/aspect display, NOT for
+   navigation or scientific work.
+   IMPORTANT: astrology has no scientific evidence for predicting markets.
+   The astro score here is an experimental/entertainment lean, kept separate
+   from the evidence-based probability. */
+const RAD=Math.PI/180, DEG=180/Math.PI;
+const norm360=x=>((x%360)+360)%360;
+const angDiff=(a,b)=>{let d=norm360(a-b);return d>180?d-360:d;};
+const SIGNS=['Aries','Taurus','Gemini','Cancer','Leo','Virgo','Libra','Scorpio','Sagittarius','Capricorn','Aquarius','Pisces'];
+const ELEMENTS=['Fire','Earth','Air','Water'];
+const signOf=lon=>{const s=Math.floor(norm360(lon)/30);return{sign:SIGNS[s],element:ELEMENTS[s%4],degreeInSign:+(norm360(lon)%30).toFixed(2)};};
+function julianDate(date){return date.getTime()/86400000+2440587.5;}
+function sunLongitude(date){
+  const T=(julianDate(date)-2451545)/36525;
+  const L0=norm360(280.46646+T*(36000.76983+0.0003032*T));
+  const M=357.52911+T*(35999.05029-0.0001537*T);
+  const C=(1.914602-T*(0.004817+0.000014*T))*Math.sin(M*RAD)
+    +(0.019993-0.000101*T)*Math.sin(2*M*RAD)+0.000289*Math.sin(3*M*RAD);
+  return norm360(L0+C);
+}
+function moonPosition(date){
+  const T=(julianDate(date)-2451545)/36525;
+  const Lp=norm360(218.3164477+481267.88123421*T);
+  const D=norm360(297.8501921+445267.1114034*T);
+  const M=norm360(357.5291092+35900.0502909*T);
+  const Mp=norm360(134.9633964+477198.8675055*T);
+  const F=norm360(93.2720950+483202.0175233*T);
+  const lon=norm360(Lp+6.289*Math.sin(Mp*RAD)+1.274*Math.sin((2*D-Mp)*RAD)
+    +0.658*Math.sin(2*D*RAD)+0.214*Math.sin(2*Mp*RAD)-0.186*Math.sin(M*RAD)
+    -0.114*Math.sin(2*F*RAD));
+  const lat=5.128*Math.sin(F*RAD)+0.281*Math.sin((Mp+F)*RAD)+0.278*Math.sin((Mp-F)*RAD)
+    +0.173*Math.sin((2*D-F)*RAD);
+  const distKm=385000.56-20905*Math.cos(Mp*RAD)-3699*Math.cos((2*D-Mp)*RAD)-2956*Math.cos(2*D*RAD);
+  return{longitude:lon,latitude:lat,distanceKm:Math.round(distKm)};
+}
+// JPL Keplerian elements: [a(AU), e, I(deg), L(deg), longPeri(deg), longNode(deg)] + rates/century
+const ELEMENTS_TABLE={
+  Mercury:{el:[0.38709927,0.20563593,7.00497902,252.25032350,77.45779628,48.33076593],
+           rate:[0.00000037,0.00001906,-0.00594749,149472.67411175,0.16047689,-0.12534081]},
+  Venus:{el:[0.72333566,0.00677672,3.39467605,181.97909950,131.60246718,76.67984255],
+         rate:[0.00000390,-0.00004107,-0.00078890,58517.81538729,0.00268329,-0.27769418]},
+  Earth:{el:[1.00000261,0.01671123,-0.00001531,100.46457166,102.93768193,0],
+         rate:[0.00000562,-0.00004392,-0.01294668,35999.37244981,0.32327364,0]},
+  Mars:{el:[1.52371034,0.09339410,1.84969142,-4.55343205,-23.94362959,49.55953891],
+        rate:[0.00001847,0.00007882,-0.00813131,19140.30268499,0.44441088,-0.29257343]},
+  Jupiter:{el:[5.20288700,0.04838624,1.30439695,34.39644051,14.72847983,100.47390909],
+           rate:[-0.00011607,-0.00013253,-0.00183714,3034.74612775,0.21252668,0.20469106]},
+  Saturn:{el:[9.53667594,0.05386179,2.48599187,49.95424423,92.59887831,113.66242448],
+          rate:[-0.00125060,-0.00050991,0.00193609,1222.49362201,-0.41897216,-0.28867794]},
+  Uranus:{el:[19.18916464,0.04725744,0.77263783,313.23810451,170.95427630,74.01692503],
+          rate:[-0.00196176,-0.00004397,-0.00242939,428.48202785,0.40805281,0.04240589]},
+  Neptune:{el:[30.06992276,0.00859048,1.77004347,-55.12002969,44.96476227,131.78422574],
+           rate:[0.00026291,0.00005105,0.00035372,218.45945325,-0.32241464,-0.00508664]},
+};
+function heliocentric(name,date){
+  const T=(julianDate(date)-2451545)/36525;
+  const {el,rate}=ELEMENTS_TABLE[name];
+  const [a,e,I,L,peri,node]=el.map((v,i)=>v+rate[i]*T);
+  const w=peri-node;                       // argument of perihelion
+  const M=norm360(L-peri);                 // mean anomaly
+  let E=M+e*DEG*Math.sin(M*RAD);
+  for(let i=0;i<8;i++){const dE=(M-(E-e*DEG*Math.sin(E*RAD)))/(1-e*Math.cos(E*RAD));E+=dE;if(Math.abs(dE)<1e-8)break;}
+  const xp=a*(Math.cos(E*RAD)-e), yp=a*Math.sqrt(1-e*e)*Math.sin(E*RAD);
+  const v=Math.atan2(yp,xp), r=Math.hypot(xp,yp);
+  const u=v+w*RAD;                          // argument of latitude
+  const x=r*(Math.cos(node*RAD)*Math.cos(u)-Math.sin(node*RAD)*Math.sin(u)*Math.cos(I*RAD));
+  const y=r*(Math.sin(node*RAD)*Math.cos(u)+Math.cos(node*RAD)*Math.sin(u)*Math.cos(I*RAD));
+  const z=r*(Math.sin(u)*Math.sin(I*RAD));
+  return{x,y,z,r};
+}
+function planetLongitude(name,date,earth){
+  const p=heliocentric(name,date), e=earth||heliocentric('Earth',date);
+  return norm360(Math.atan2(p.y-e.y,p.x-e.x)*DEG);
+}
+const PLANETS=['Mercury','Venus','Mars','Jupiter','Saturn','Uranus','Neptune'];
+function bodiesAt(date){
+  const earth=heliocentric('Earth',date);
+  const sun=sunLongitude(date), moon=moonPosition(date);
+  const bodies=[{name:'Sun',longitude:+sun.toFixed(3),...signOf(sun)},
+                {name:'Moon',longitude:+moon.longitude.toFixed(3),latitude:+moon.latitude.toFixed(3),
+                 distanceKm:moon.distanceKm,...signOf(moon.longitude)}];
+  for(const name of PLANETS){
+    const lon=planetLongitude(name,date,earth);
+    const tomorrow=new Date(date.getTime()+86400000);
+    const lonNext=planetLongitude(name,tomorrow);
+    bodies.push({name,longitude:+lon.toFixed(3),...signOf(lon),
+      retrograde:angDiff(lonNext,lon)<0,
+      motionDegPerDay:+angDiff(lonNext,lon).toFixed(4)});
+  }
+  return bodies;
+}
+function moonPhase(date,bodies){
+  const b=bodies||bodiesAt(date);
+  const sun=b.find(x=>x.name==='Sun').longitude, moon=b.find(x=>x.name==='Moon').longitude;
+  const elong=norm360(moon-sun);                       // 0 new, 90 first quarter, 180 full
+  const illumination=Math.round((1-Math.cos(elong*RAD))/2*1000)/10;
+  const ageDays=+(elong/360*29.530589).toFixed(1);
+  const names=['New Moon','Waxing Crescent','First Quarter','Waxing Gibbous','Full Moon','Waning Gibbous','Last Quarter','Waning Crescent'];
+  const idx=Math.floor(((elong+22.5)%360)/45);
+  return{elongationDeg:+elong.toFixed(2),illuminationPct:illumination,ageDays,
+    phaseName:names[idx],waxing:elong<180};
+}
+const ASPECTS=[{name:'conjunction',angle:0,symbol:'☌'},{name:'sextile',angle:60,symbol:'⚹'},
+  {name:'square',angle:90,symbol:'□'},{name:'trine',angle:120,symbol:'△'},
+  {name:'opposition',angle:180,symbol:'☍'}];
+function aspectsBetween(bodies,extra){
+  const out=[];
+  const list=extra?[...bodies,...extra]:bodies;
+  for(let i=0;i<bodies.length;i++)for(let j=i+1;j<list.length;j++){
+    const a=bodies[i],b=list[j];
+    const sep=Math.abs(angDiff(a.longitude,b.longitude));
+    for(const asp of ASPECTS){
+      const orb=Math.abs(sep-asp.angle);
+      const maxOrb=(a.name==='Sun'||a.name==='Moon'||b.name==='Sun'||b.name==='Moon')?8:6;
+      if(orb<=maxOrb)out.push({a:a.name,b:b.name,aspect:asp.name,symbol:asp.symbol,
+        separationDeg:+sep.toFixed(2),orbDeg:+orb.toFixed(2)});
+    }
+  }
+  return out.sort((x,y)=>x.orbDeg-y.orbDeg);
+}
+/* Experimental astrological lean. Transparent heuristic weights, NOT evidence.
+   Benefic (Jupiter/Venus) harmonious aspects to Sun/Moon score positive;
+   malefic (Mars/Saturn) hard aspects score negative; Mercury retrograde and
+   waning moon score mildly negative in traditional financial-astrology lore. */
+function astroScore(bodies,aspects,phase,transitAspects){
+  let score=50;const reasons=[];
+  const add=(pts,text)=>{score+=pts;reasons.push({points:pts,text});};
+  for(const asp of aspects){
+    const pair=[asp.a,asp.b];
+    const luminary=pair.includes('Sun')||pair.includes('Moon');
+    const benefic=pair.includes('Jupiter')||pair.includes('Venus');
+    const malefic=pair.includes('Mars')||pair.includes('Saturn');
+    const tight=1-asp.orbDeg/8;
+    if(luminary&&benefic&&(asp.aspect==='trine'||asp.aspect==='sextile'||asp.aspect==='conjunction'))
+      add(+(6*tight).toFixed(1),`${asp.a} ${asp.symbol} ${asp.b} (${asp.aspect}, orb ${asp.orbDeg}°) — traditionally benefic`);
+    else if(luminary&&malefic&&(asp.aspect==='square'||asp.aspect==='opposition'))
+      add(+(-6*tight).toFixed(1),`${asp.a} ${asp.symbol} ${asp.b} (${asp.aspect}, orb ${asp.orbDeg}°) — traditionally malefic`);
+    else if(pair.includes('Jupiter')&&pair.includes('Saturn')&&asp.aspect==='conjunction')
+      add(3,`Jupiter ☌ Saturn — traditionally expansion meets structure`);
+  }
+  const merc=bodies.find(b=>b.name==='Mercury');
+  if(merc&&merc.retrograde)add(-5,'Mercury retrograde (apparent backward motion) — traditionally caution/whipsaw');
+  if(phase)add(phase.waxing?3:-3,`${phase.phaseName}, ${phase.illuminationPct}% illuminated, ${phase.waxing?'waxing':'waning'} moon`);
+  if(transitAspects)for(const asp of transitAspects.slice(0,6)){
+    if((asp.b==='Natal Sun'||asp.b==='Natal Moon')&&(asp.a==='Jupiter'||asp.a==='Venus')&&
+       (asp.aspect==='trine'||asp.aspect==='sextile'||asp.aspect==='conjunction'))
+      add(3,`Transit ${asp.a} ${asp.symbol} ${asp.b} (orb ${asp.orbDeg}°)`);
+    else if((asp.b==='Natal Sun'||asp.b==='Natal Moon')&&(asp.a==='Mars'||asp.a==='Saturn')&&
+       (asp.aspect==='square'||asp.aspect==='opposition'))
+      add(-3,`Transit ${asp.a} ${asp.symbol} ${asp.b} (orb ${asp.orbDeg}°)`);
+  }
+  score=Math.max(5,Math.min(95,Math.round(score)));
+  if(!reasons.length)reasons.push({points:0,text:'No major luminary aspects within orb — astro lean neutral'});
+  return{leanBullishPct:score,leanBearishPct:100-score,reasons,
+    method:'Heuristic traditional-aspect weights (benefic/malefic aspects to Sun/Moon, Mercury retrograde, moon phase, transits to first-data chart). Experimental/entertainment only — astrology has no scientific evidence for predicting markets.'};
+}
+function upcomingEvents(fromDate,days=30,opts={}){
+  const events=[];const stepMs=6*3600*1000;
+  const start=fromDate.getTime(),end=start+days*86400000;
+  let prev=bodiesAt(new Date(start));
+  let prevPhase=moonPhase(new Date(start),prev).elongationDeg;
+  const prevMercRetro=prev.find(b=>b.name==='Mercury').retrograde;
+  let mercRetro=prevMercRetro;
+  for(let t=start+stepMs;t<=end;t+=stepMs){
+    const date=new Date(t),bodies=bodiesAt(date);
+    // Moon phase quarters: elongation crossing 0/90/180/270
+    const elong=moonPhase(date,bodies).elongationDeg;
+    for(const target of[0,90,180,270]){
+      const crossed=target===0?(prevPhase>270&&elong<90)
+        :(prevPhase<target&&elong>=target);
+      if(crossed)events.push({date:new Date(t).toISOString(),
+        event:target===0?'New Moon':target===90?'First Quarter Moon':target===180?'Full Moon':'Last Quarter Moon',
+        kind:'moon-phase'});
+    }
+    prevPhase=elong;
+    // Sign ingresses
+    for(const b of bodies){
+      if(opts.excludeMoonIngress&&b.name==='Moon')continue;
+      const p=prev.find(x=>x.name===b.name);
+      if(p&&p.sign!==b.sign)events.push({date:new Date(t).toISOString(),
+        event:`${b.name} enters ${b.sign}`,kind:'ingress'});
+    }
+    // Mercury retrograde start/end
+    const mr=bodies.find(b=>b.name==='Mercury').retrograde;
+    if(mr!==mercRetro){events.push({date:new Date(t).toISOString(),
+      event:mr?'Mercury retrograde begins (approx)':'Mercury retrograde ends (approx)',kind:'mercury'});
+      mercRetro=mr;}
+    prev=bodies;
+  }
+  // Exact major aspects (separation crossing the aspect angle), daily sampling
+  const watched=[['Sun','Jupiter'],['Sun','Saturn'],['Sun','Mars'],['Moon','Jupiter'],
+    ['Venus','Jupiter'],['Mars','Jupiter'],['Mars','Saturn'],['Jupiter','Saturn'],['Sun','Mercury'],['Sun','Venus']];
+  for(const [an,bn] of watched){
+    let prevSep=null;
+    for(let t=start;t<=end;t+=86400000){
+      const bodies=bodiesAt(new Date(t));
+      const a=bodies.find(x=>x.name===an),b=bodies.find(x=>x.name===bn);
+      const sep=Math.abs(angDiff(a.longitude,b.longitude));
+      if(prevSep!==null)for(const asp of ASPECTS){
+        if(asp.angle===0)continue;
+        if((prevSep-asp.angle)*(sep-asp.angle)<0&&Math.abs(sep-prevSep)<5)
+          events.push({date:new Date(t).toISOString(),
+            event:`${an} ${asp.symbol} ${bn} exact (${asp.name}, approx)`,kind:'aspect'});
+      }
+      prevSep=sep;
+    }
+  }
+  const seen=new Set();
+  return events.filter(e=>{const k=e.event+e.date.slice(0,10);if(seen.has(k))return false;seen.add(k);return true;})
+    .sort((a,b)=>a.date.localeCompare(b.date)).slice(0,opts.limit||24);
+}
+
+const CYCLES={Mercury:0.2408,Venus:0.6152,Mars:1.8808,Jupiter:11.862,Saturn:29.447,Uranus:84.017,Neptune:164.79};
+function planetaryCycles(launchDate,now){
+  const ageYears=(now-launchDate)/(365.25*86400000);
+  const cycles=Object.entries(CYCLES).map(([planet,periodYears])=>{
+    const completed=Math.floor(ageYears/periodYears);
+    const fraction=(ageYears/periodYears)-completed;
+    const nextReturn=new Date(launchDate.getTime()+(completed+1)*periodYears*365.25*86400000);
+    return{planet,periodYears,ageYears:+ageYears.toFixed(3),returnsCompleted:completed,
+      cycleFractionPct:+(fraction*100).toFixed(1),nextReturnApprox:nextReturn.toISOString(),
+      note:planet+' return = transiting '+planet+' back near its launch longitude (cycle timing only, approximate period)'};
+  });
+  // Solar return: next anniversary of launch date
+  const nextSolar=new Date(Date.UTC(now.getUTCFullYear(),launchDate.getUTCMonth(),launchDate.getUTCDate()));
+  if(nextSolar<=now)nextSolar.setUTCFullYear(nextSolar.getUTCFullYear()+1);
+  return{ageYears:+ageYears.toFixed(3),ageDays:Math.floor((now-launchDate)/86400000),
+    nextSolarReturnApprox:nextSolar.toISOString(),cycles};
+}
+function upcomingTransitAspects(natalBodies,fromDate,days=90){
+  const out=[];const start=fromDate.getTime(),end=start+days*86400000;
+  const natal=natalBodies.filter(b=>b.name!=='Moon'||true);
+  let prev=null,prevDate=null;
+  for(let t=start;t<=end;t+=86400000){
+    const bodies=bodiesAt(new Date(t));
+    if(prev){
+      for(const tr of bodies)for(const na of natal){
+        if(tr.name==='Moon')continue; // Moon transits are daily noise at this sampling
+        const sep=Math.abs(angDiff(tr.longitude,na.longitude));
+        const pTr=prev.find(x=>x.name===tr.name);
+        const prevSep=Math.abs(angDiff(pTr.longitude,na.longitude));
+        for(const asp of ASPECTS){
+          if((prevSep-asp.angle)*(sep-asp.angle)<0&&Math.abs(sep-prevSep)<4)
+            out.push({date:new Date(t).toISOString(),kind:'transit-aspect',
+              event:`Transit ${tr.name} ${asp.symbol} natal ${na.name} exact (${asp.name}, approx)`});
+        }
+      }
+    }
+    prev=bodies;prevDate=t;
+  }
+  const seen=new Set();
+  return out.filter(e=>{const k=e.event;if(seen.has(k))return false;seen.add(k);return true;})
+    .sort((a,b)=>a.date.localeCompare(b.date)).slice(0,30);
+}
+function astroAnalysis(now,launch){
+  const bodies=bodiesAt(now);
+  const phase=moonPhase(now,bodies);
+  const aspects=aspectsBetween(bodies);
+  let natal=null,transitAspects=null,cycles=null,upcomingTransits=null;
+  const launchDate=launch instanceof Date?launch:(launch&&launch.date?new Date(launch.date):null);
+  if(launchDate&&!isNaN(launchDate)){
+    const natalBodies=bodiesAt(launchDate);
+    natal={basis:(launch&&launch.source)||'First available daily candle in fetched exchange history — a proxy chart, NOT a verified coin launch/genesis date',
+      date:launchDate.toISOString(),bodies:natalBodies,
+      moonPhaseAtLaunch:moonPhase(launchDate,natalBodies),
+      natalAspects:aspectsBetween(natalBodies).slice(0,16),
+      ascendantAndHouses:'Unavailable — exact launch time and location are not known from public data, so Ascendant/houses are not invented. Date-only launch dates also make the natal Moon position approximate (Moon moves ~13°/day).'};
+    const natalPoints=natalBodies.map(b=>({name:'Natal '+b.name,longitude:b.longitude}));
+    transitAspects=aspectsBetween(bodies,natalPoints)
+      .filter(a=>a.b.startsWith('Natal'));
+    cycles=planetaryCycles(launchDate,now);
+    upcomingTransits=upcomingTransitAspects(natalBodies,now,90);
+  }
+  const score=astroScore(bodies,aspects,phase,transitAspects);
+  return{asOf:now.toISOString(),bodies,moonPhase:phase,aspects:aspects.slice(0,16),
+    natal,transitAspects:transitAspects?transitAspects.slice(0,16):null,planetaryCycles:cycles,
+    upcomingTransitAspects90d:upcomingTransits,
+    upcomingEvents:upcomingEvents(now,30),upcomingEvents90d:upcomingEvents(now,90,{excludeMoonIngress:true,limit:40}),score,
+    accuracyNote:'Positions are approximate (low-precision Sun/Moon formulas, JPL Keplerian planet elements, tropical zodiac). Event dates are approximate to within about a day.',
+    disclaimer:'Astrology has no scientific evidence for predicting markets. This section is experimental/entertainment and must not be treated as a success method or financial advice.'};
+}
+
+// ---- Deep Direction math (same code as lib/deep.js) ----
+/* Deep Direction: evidence-based math/technical/fundamental analysis, with the
+   astrological lean kept separate (max 10% in the combined view, clearly
+   labelled). Astrology has no scientific evidence for predicting markets. */
+const pct=(a,b)=>b?+(((a/b)-1)*100).toFixed(2):null;
+
+function fibonacci(candles){
+  const s=candles.slice(-90);
+  let hi=-Infinity,lo=Infinity,hiIdx=0,loIdx=0;
+  s.forEach((c,i)=>{if(c.h>hi){hi=c.h;hiIdx=i;}if(c.l<lo){lo=c.l;loIdx=i;}});
+  const uptrend=loIdx<hiIdx; // low came first, then high
+  const range=hi-lo;
+  const retr=[0.236,0.382,0.5,0.618,0.786].map(r=>({ratio:r,
+    price:uptrend?hi-range*r:lo+range*r}));
+  const ext=[1.272,1.618,2.0].map(r=>({ratio:r,
+    price:uptrend?lo+range*r:hi-range*r}));
+  return{swingHigh:hi,swingLow:lo,uptrend,retracements:retr,extensions:ext,
+    basis:'Highest high / lowest low of the last 90 daily candles'};
+}
+function pivots(daily){
+  if(daily.length<2)return null;
+  const p=daily[daily.length-2]; // previous closed daily candle (last may be forming)
+  const P=(p.h+p.l+p.c)/3;
+  return{pivot:P,r1:2*P-p.l,r2:P+(p.h-p.l),r3:p.h+2*(P-p.l),
+    s1:2*P-p.h,s2:P-(p.h-p.l),s3:p.l-2*(p.h-P),
+    basis:'Classic floor pivots from the previous daily candle'};
+}
+function regression(daily,days){
+  const s=daily.slice(-days);if(s.length<10)return null;
+  const y=s.map(c=>Math.log(c.c)),n=y.length;
+  const mx=(n-1)/2,my=I.avg(y);
+  let num=0,den=0;for(let i=0;i<n;i++){num+=(i-mx)*(y[i]-my);den+=(i-mx)**2;}
+  const slope=den?num/den:0,intercept=my-slope*mx;
+  let ssRes=0,ssTot=0;
+  for(let i=0;i<n;i++){const fit=intercept+slope*i;ssRes+=(y[i]-fit)**2;ssTot+=(y[i]-my)**2;}
+  const r2=ssTot?1-ssRes/ssTot:0;
+  const price=I.last(s).c;
+  return{days:n,slopePctPerDay:+((Math.exp(slope)-1)*100).toFixed(3),r2:+r2.toFixed(3),
+    projected7d:price*Math.exp(slope*7),projected30d:price*Math.exp(slope*30),
+    note:'Log-price linear regression extrapolation — a trend line, not a forecast guarantee'};
+}
+function volatility(daily,candles4h){
+  const closes=daily.map(c=>c.c);
+  const rets=[];for(let i=1;i<closes.length;i++)rets.push(Math.log(closes[i]/closes[i-1]));
+  const last30=rets.slice(-30),m=I.avg(last30);
+  const sd=Math.sqrt(I.avg(last30.map(r=>(r-m)**2)));
+  const a=I.atr(candles4h),price=I.last(closes);
+  return{atr4h:a,atrPctOfPrice:price?+(a/price*100).toFixed(2):null,
+    realizedVol30dAnnualizedPct:+(sd*Math.sqrt(365)*100).toFixed(1),
+    dailyMoveStdPct:+(sd*100).toFixed(2)};
+}
+function volumeProfile(daily){
+  const s=daily.slice(-90);if(s.length<20)return null;
+  const lo=Math.min(...s.map(c=>c.l)),hi=Math.max(...s.map(c=>c.h));
+  if(!(hi>lo))return null;
+  const bins=20,width=(hi-lo)/bins,vol=new Array(bins).fill(0);
+  for(const c of s){
+    const qv=c.quoteVolume||c.volume*c.c;
+    const from=clamp(Math.floor((c.l-lo)/width),0,bins-1);
+    const to=clamp(Math.floor((c.h-lo)/width),0,bins-1);
+    for(let b=from;b<=to;b++)vol[b]+=qv/(to-from+1);
+  }
+  const total=vol.reduce((a,b)=>a+b,0);
+  const pocIdx=vol.indexOf(Math.max(...vol));
+  // 70% value area around POC
+  let vaVol=vol[pocIdx],vaLo=pocIdx,vaHi=pocIdx;
+  while(vaVol<total*0.7&&(vaLo>0||vaHi<bins-1)){
+    const nextLo=vaLo>0?vol[vaLo-1]:-1,nextHi=vaHi<bins-1?vol[vaHi+1]:-1;
+    if(nextHi>=nextLo){vaHi++;vaVol+=vol[vaHi];}else{vaLo--;vaVol+=vol[vaLo];}
+  }
+  const price=I.last(s).c;
+  return{pointOfControl:lo+width*(pocIdx+0.5),
+    valueAreaLow:lo+width*vaLo,valueAreaHigh:lo+width*(vaHi+1),
+    priceVsPocPct:pct(price,lo+width*(pocIdx+0.5)),
+    basis:'Quote volume by price, 20 bins over last 90 daily candles (approximation — daily candles spread volume across their range)'};
+}
+function performance(daily){
+  const closes=daily.map(c=>c.c),price=I.last(closes);
+  const at=n=>closes.length>n?closes[closes.length-1-n]:null;
+  return{change1dPct:pct(price,at(1)),change7dPct:pct(price,at(7)),
+    change30dPct:pct(price,at(30)),change90dPct:pct(price,at(90))};
+}
+function whaleProxy(hourly){
+  if(!hourly||hourly.length<24)return null;
+  const qv=hourly.map(c=>c.quoteVolume||c.volume*c.c);
+  const sorted=[...qv].sort((a,b)=>a-b);
+  const median=sorted[Math.floor(sorted.length/2)]||1;
+  const max=Math.max(...qv),lastQv=I.last(qv);
+  return{largestHourlyUsdt:Math.round(max),medianHourlyUsdt:Math.round(median),
+    largestVsMedian:+(max/median).toFixed(2),latestHourVsMedian:+(lastQv/median).toFixed(2),
+    note:'Whale-size volume proxy from hourly candles only — public candle APIs do not identify wallets, so this is not verified whale-wallet tracking'};
+}
+function historyStats(daily){
+  if(!daily.length)return null;
+  const hi=Math.max(...daily.map(c=>c.h)),lo=Math.min(...daily.map(c=>c.l));
+  const price=I.last(daily).c;
+  return{firstDataDate:new Date(daily[0].t*1000).toISOString(),
+    candlesFetched:daily.length,
+    fetchedHistoryHigh:hi,fetchedHistoryLow:lo,
+    drawdownFromFetchedHighPct:pct(price,hi),
+    note:'First candle returned by the exchange API for the requested history — not a verified launch date, and the high is the fetched-history high, not a verified all-time high'};
+}
+/* input: {symbol, meta, candles4h, daily, hourly, btcDaily, timeframes,
+   fundamentals (CoinGecko-shaped or null), openInterest (or null), now} */
+function deepAnalysis(input){
+  const {symbol,meta,candles4h,daily,hourly,btcDaily,timeframes,fundamentals,openInterest}=input;
+  const now=input.now||new Date();
+  const base=analyzeCandles(candles4h,{funding:meta?meta.funding:null});
+  const price=base.price;
+  const fib=fibonacci(daily),piv=pivots(daily);
+  const reg30=regression(daily,30),reg90=regression(daily,90);
+  const vol=volatility(daily,candles4h),vp=volumeProfile(daily);
+  const perf=performance(daily);
+  const btcPerf=btcDaily&&btcDaily.length?performance(btcDaily):null;
+  const relStrength=(btcPerf&&symbol!=='BTC')?{
+    vsBtc7dPct:(perf.change7dPct!=null&&btcPerf.change7dPct!=null)?+(perf.change7dPct-btcPerf.change7dPct).toFixed(2):null,
+    vsBtc30dPct:(perf.change30dPct!=null&&btcPerf.change30dPct!=null)?+(perf.change30dPct-btcPerf.change30dPct).toFixed(2):null,
+    btcChange7dPct:btcPerf.change7dPct,btcChange30dPct:btcPerf.change30dPct,
+    regime:btcPerf.change30dPct>=10?'BTC uptrend (risk-on proxy)':btcPerf.change30dPct<=-10?'BTC downtrend (risk-off proxy)':'BTC sideways (neutral proxy)',
+  }:null;
+  const whale=whaleProxy(hourly);
+  const history=historyStats(daily);
+  // Evidence adjustments on top of the 16-signal base, each capped + explained
+  const adjustments=[];
+  let evidence=base.bullish;
+  const adjust=(pts,text)=>{evidence+=pts;adjustments.push({points:pts,text});};
+  if(relStrength&&relStrength.vsBtc30dPct!=null)
+    adjust(clamp(Math.round(relStrength.vsBtc30dPct/10),-5,5),
+      `Relative strength vs BTC 30d: ${relStrength.vsBtc30dPct>=0?'+':''}${relStrength.vsBtc30dPct}% (${relStrength.regime})`);
+  if(reg30)adjust(clamp(Math.round(reg30.slopePctPerDay*2),-5,5),
+    `30d log-price trend ${reg30.slopePctPerDay>=0?'+':''}${reg30.slopePctPerDay}%/day (R² ${reg30.r2})`);
+  if(vp)adjust(price>vp.pointOfControl?2:-2,
+    `Price ${vp.priceVsPocPct>=0?'+':''}${vp.priceVsPocPct}% vs volume point of control`);
+  if(whale&&whale.latestHourVsMedian>=3)
+    adjust(perf.change1dPct>=0?2:-2,
+      `Latest hourly volume ${whale.latestHourVsMedian}× median (whale-size proxy) with 1d move ${perf.change1dPct}%`);
+  evidence=Math.round(clamp(evidence,5,95));
+  // Launch date as astrological birth date: CoinGecko genesis_date first,
+  // then CoinGecko listing timestamp, then first fetched candle (proxy).
+  const launch=(fundamentals&&fundamentals.genesisDate)
+    ?{date:fundamentals.genesisDate+'T00:00:00Z',source:'CoinGecko genesis_date (date only, no launch time/location — Ascendant/houses unavailable)'}
+    :(fundamentals&&fundamentals.listingTimestamp)
+    ?{date:new Date(fundamentals.listingTimestamp*1000).toISOString(),source:'CoinGecko listing_timestamp (first listing tracked by CoinGecko, approximate launch proxy)'}
+    :history?{date:history.firstDataDate,source:'First available daily candle in fetched exchange history — approximate proxy, NOT a verified coin launch/genesis date'}
+    :null;
+  const astro=astroAnalysis(now,launch);
+  const combinedBullish=Math.round(clamp(evidence*0.9+astro.score.leanBullishPct*0.1,5,95));
+  const verdict=evidence>=62?'Bullish lean':evidence>=55?'Mildly bullish':evidence>45?'Neutral / range':evidence>38?'Mildly bearish':'Bearish lean';
+  const invalidation=base.nearestSupport?base.nearestSupport.price:price-base.atr*1.5;
+  const q=encodeURIComponent(symbol+' crypto');
+  return{
+    symbol,price,asOf:now.toISOString(),
+    verdict,
+    evidence:{bullishPct:evidence,bearishPct:100-evidence,
+      baseSignalBullishPct:base.bullish,adjustments,signals:base.signals,
+      timeframes:timeframes||null,
+      method:'16 technical signals (EMA, RSI, MACD, momentum, volume, Bollinger, funding, ADX, Stochastic, VWAP, OBV, Ichimoku, divergence, candlestick, S/R proximity) + capped adjustments for relative strength vs BTC, 30d trend regression, volume profile position and whale-size volume proxy'},
+    astro:{leanBullishPct:astro.score.leanBullishPct,leanBearishPct:astro.score.leanBearishPct,
+      weightInCombinedPct:10,...astro},
+    combined:{bullishPct:combinedBullish,bearishPct:100-combinedBullish,
+      formula:'90% evidence-based + 10% astrological lean (experimental). Prefer the evidence-based % — astrology has no scientific evidence for predicting markets.'},
+    ladderUp:base.ladderUp,ladderDown:base.ladderDown,
+    nearestSupport:base.nearestSupport,nearestResistance:base.nearestResistance,
+    invalidationLevel:invalidation,
+    invalidationNote:'A closed 4h candle below this level invalidates the bullish side of this read (nearest strong support, or price − 1.5 ATR if none)',
+    math:{fibonacci:fib,pivots:piv,regression30d:reg30,regression90d:reg90,
+      volatility:vol,volumeProfile:vp},
+    market:{meta:meta||null,performance:perf,relativeStrength:relStrength,
+      whaleProxy:whale,openInterest:openInterest||null,
+      openInterestNote:openInterest?'Gate.io perpetual open interest proxy (total_size × quanto multiplier)':'Open interest unavailable for this coin from public data'},
+    fundamentals:fundamentals||null,
+    fundamentalsNote:fundamentals?'CoinGecko public data (free tier, may be delayed/rate-limited; symbol match chosen by highest market cap when several coins share a symbol)':'Fundamentals unavailable from free public data for this symbol — not invented',
+    history,
+    launchDateUsed:launch,upcomingDatesToWatch:[...(astro.upcomingTransitAspects90d||[]),...astro.upcomingEvents].sort((a,b)=>a.date.localeCompare(b.date)).slice(0,30),
+    news:{note:'No reliable free CORS-friendly news API without a key was verified, so no headlines are fabricated — use these search links',
+      links:[
+        {label:'Google News search',url:`https://news.google.com/search?q=${q}`},
+        {label:'CoinDesk search',url:`https://www.coindesk.com/search/?q=${encodeURIComponent(symbol)}`},
+        {label:'Cointelegraph search',url:`https://cointelegraph.com/search?query=${encodeURIComponent(symbol)}`},
+      ]},
+    risks:[
+      'Probabilities are indicator-based estimates, never a guarantee; crypto is volatile and can gap through levels.',
+      'Astrological lean is experimental/entertainment with no scientific evidence — it is capped at 10% of the combined view and shown separately.',
+      'Whale-size volume is a notional-volume proxy, not verified whale-wallet tracking.',
+      'First-data date and fetched-history high come from exchange candle history, not verified launch/ATH records.',
+    ],
+    disclaimer:'Analysis only, demo trading only, not financial advice. Astrology has no scientific evidence for predicting markets.',
+  };
+}
+
+// ---- Deep Direction data layer (browser version of server /api/deep) ----
+async function fundamentals(symbol){
+  try{return await cached('cg-'+symbol,300000,async()=>{
+    const rows=await getJSON(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&symbols=${symbol.toLowerCase()}&price_change_percentage=24h,7d,30d`);
+    if(!Array.isArray(rows)||!rows.length)return null;
+    const r=[...rows].sort((a,b)=>(b.market_cap||0)-(a.market_cap||0))[0];
+    let genesisDate=null,listingTimestamp=null;
+    try{const detail=await getJSON(`https://api.coingecko.com/api/v3/coins/${r.id}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false`);
+      genesisDate=detail.genesis_date||null;listingTimestamp=detail.listing_timestamp||null;}catch(e){}
+    return{source:'CoinGecko',id:r.id,name:r.name,genesisDate,listingTimestamp,marketCap:r.market_cap,marketCapRank:r.market_cap_rank,
+      fullyDilutedValuation:r.fully_diluted_valuation,circulatingSupply:r.circulating_supply,
+      totalSupply:r.total_supply,maxSupply:r.max_supply,ath:r.ath,athDate:r.ath_date,
+      athChangePct:r.ath_change_percentage,totalVolume24h:r.total_volume,
+      change7dPct:r.price_change_percentage_7d_in_currency,change30dPct:r.price_change_percentage_30d_in_currency};
+  });}catch(e){return null;}
+}
+async function openInterest(symbol){
+  try{const rows=await getJSON(`${GATE}/futures/usdt/tickers?contract=${symbol}_USDT`);
+    const t=Array.isArray(rows)?rows[0]:null;if(!t||!t.total_size)return null;
+    const contract=await getJSON(`${GATE}/futures/usdt/contracts/${symbol}_USDT`).catch(()=>null);
+    const mult=contract?+contract.quanto_multiplier:null;
+    return{contracts:+t.total_size,quantoMultiplier:mult,
+      coinAmount:mult?Math.round(+t.total_size*mult):null,
+      usdtApprox:(mult&&t.last)?Math.round(+t.total_size*mult*+t.last):null,
+      longUsers:contract?contract.long_users:null,shortUsers:contract?contract.short_users:null};
+  }catch(e){return null;}
+}
+async function resolveSymbol(raw){
+  const q=String(raw||'BTC').trim().toUpperCase().replace(/USDT$/,'').replace(/[^A-Z0-9 ]/g,'');
+  const coins=await allCoins().catch(()=>[]);
+  if(coins.some(c=>c.symbol===q))return{symbol:q,coins};
+  try{const found=await getJSON(`https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(q)}`);
+    for(const c of(found.coins||[])){const sym=String(c.symbol||'').toUpperCase();
+      if(coins.some(x=>x.symbol===sym))return{symbol:sym,coins,resolvedFrom:q};}
+  }catch(e){}
+  const suggestions=coins.filter(c=>c.symbol.includes(q.replace(/ /g,''))).slice(0,8).map(c=>c.symbol);
+  throw new Error(`Coin "${q}" not found in Binance/Gate.io USDT listings.`+(suggestions.length?` Did you mean: ${suggestions.join(', ')}?`:''));
+}
+async function deepSymbol(rawSymbol){
+  const {symbol,coins:coinList,resolvedFrom}=await resolveSymbol(rawSymbol);
+  const meta=coinList.find(c=>c.symbol===symbol)||null;
+  const [main,daily,hourly,btcDaily,fund,oi]=await Promise.all([
+    candles(symbol,'4h',200),
+    candles(symbol,'1d',1000).catch(()=>candles(symbol,'1d',200)),
+    candles(symbol,'1h',100).catch(()=>null),
+    symbol==='BTC'?null:candles('BTC','1d',200).catch(()=>null),
+    fundamentals(symbol),openInterest(symbol)]);
+  const timeframes={};
+  await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{
+    const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:await candles(symbol,t,150);
+    const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});
+    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};}catch(e){}}));
+  const result=deepAnalysis({symbol,meta,candles4h:main.candles,daily:daily.candles,
+    hourly:hourly?hourly.candles:null,btcDaily:btcDaily?btcDaily.candles:daily.candles,
+    timeframes,fundamentals:fund,openInterest:oi,now:new Date()});
+  return{...result,source:main.source,resolvedFrom:resolvedFrom||null};
+}
+
 // ---- UI ----
 const $=s=>document.querySelector(s);
-const fmt=(n,d=5)=>n==null?'—':Number(n).toPrecision(d);
+const fmt=n=>{if(n==null||!isFinite(n))return '—';const a=Math.abs(n);return a>=1000?Number(n).toLocaleString(undefined,{maximumFractionDigits:2}):a>=1?Number(n).toFixed(4):a>=0.01?Number(n).toFixed(6):Number(n).toPrecision(4);};
+const safeParse=(key,fallback)=>{try{const v=JSON.parse(localStorage.getItem(key)||'null');return v==null?fallback:v;}catch(e){return fallback;}};
+const validSym=s=>/^[A-Z0-9]{1,20}$/.test(s||'');
 const money=n=>n==null?'—':'$'+Number(n).toLocaleString(undefined,{maximumFractionDigits:0});
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 /* Static GitHub Pages version: all data fetched in-browser, analysis runs locally. */
@@ -337,14 +875,14 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 // Tabs
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));
-  ['analyzer','levels','scan','revival','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
+  ['analyzer','levels','scan','revival','deep','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
   if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
 // Analyzer
-let recent=JSON.parse(localStorage.getItem('recent')||'["BTC"]');
-function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${s}')">${s}</button>`).join('');}
+let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];
+function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</button>`).join('');}
 async function runAnalyze(sym){
-  sym=(sym||$('#symbol').value).toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
+  sym=(sym||$('#symbol').value).trim().toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
   $('#result').textContent='Analyzing '+sym+'…';
   try{const d=await analyzeSymbol(sym,$('#tf').value);
     recent=[sym,...recent.filter(x=>x!==sym)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
@@ -366,12 +904,13 @@ async function runAnalyze(sym){
   }catch(e){$('#result').textContent='Error: '+e.message;}
 }
 $('#analyze-form').onsubmit=e=>{e.preventDefault();runAnalyze();};
+$('#tf').onchange=()=>runAnalyze();
 
 // Watchlist + breakout alerts feed (saved in your browser)
-let watch=JSON.parse(localStorage.getItem('watchlist')||'[]');
-let alerts=JSON.parse(localStorage.getItem('alerts')||'[]');
+let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];
+let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];
 function saveWatch(){localStorage.setItem('watchlist',JSON.stringify(watch));renderWatch();}
-function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${s}')">${s}</span><button onclick="removeWatch('${s}')">×</button>`).join(' '):'No coins yet — add one from the Analyzer tab.';
+function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</span><button onclick="removeWatch('${esc(s)}')">×</button>`).join(' '):'No coins yet — add one from the Analyzer tab.';
   $('#alerts').innerHTML=alerts.length?alerts.slice(0,20).map(a=>`<div class="card"><b>${esc(a.symbol)}</b> broke ${esc(a.kind)} at ${fmt(a.levelPrice)} — volume ${a.volumeMultiple}× average (${a.volumeConfirmed?'confirmed':'low / unconfirmed'}), ${a.touches} touches. <span class="sub">${esc(a.time)}</span></div>`).join(''):'No breakout alerts yet. Open Level Watch or press Refresh — new confirmed breaks of watchlist and most-traded coins are saved here.';}
 window.analyze=sym=>{document.querySelector('[data-tab=analyzer]').click();runAnalyze(sym);};
 window.removeWatch=s=>{watch=watch.filter(x=>x!==s);saveWatch();};
@@ -388,7 +927,7 @@ async function loadLevels(){$('#levels').textContent='Scanning…';
     if(changed)localStorage.setItem('alerts',JSON.stringify(alerts.slice(0,100)));
     renderWatch();
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Coin</th><th>Price</th><th>Level</th><th>Distance</th><th>Volume</th><th>Bullish</th><th>RSI</th></tr>
-      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a></td><td>${fmt(r.price)}</td>
+      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a></td><td>${fmt(r.price)}</td>
       <td>${r.state.levelType} ${fmt(r.state.levelPrice)} (${r.state.touches} touches)</td><td>${r.state.distanceAtr} ATR</td>
       <td>${r.state.volumeMultiple}× ${r.state.volumeConfirmed?'<span class="pos">confirmed</span>':'<span class="neg">low</span>'}</td>
       <td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
@@ -401,7 +940,7 @@ $('#levels-refresh').onclick=loadLevels;
 async function loadScan(){$('#scan').textContent='Scanning…';
   try{const d=await marketScanCached();
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Coin</th><th>Price</th><th>24h</th><th>Bullish</th><th>RSI</th><th>Funding</th><th>Reasons</th></tr>
-      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a></td><td>${fmt(r.price)}</td>
+      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a></td><td>${fmt(r.price)}</td>
       <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h.toFixed(2)}%</td><td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td>
       <td>${r.funding==null?'—':(r.funding*100).toFixed(4)+'%'}</td><td>${r.reasons.map(esc).join('<br>')}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
     $('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} coins.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
@@ -414,19 +953,138 @@ async function loadCoins(){if(coins.length)return renderCoins();$('#coins').text
   try{const d=await coinsData();coins=d.coins;$('#coins-note').textContent=`${coins.length} coins. ${d.note}`;renderCoins();}
   catch(e){$('#coins').textContent='Error: '+e.message;}}
 function renderCoins(){const q=$('#coin-search').value.toUpperCase();
-  const rows=coins.filter(c=>c.symbol.includes(q)).slice(0,300);
-  $('#coins').innerHTML=`<table><tr><th>Coin</th><th>Price</th><th>24h</th><th>USDT volume</th><th>Coin volume</th><th>Markets</th></tr>
-  ${rows.map(c=>`<tr><td><a href="#" onclick="analyze('${c.symbol}');return false">${c.symbol}</a></td><td>${fmt(c.price)}</td>
+  const matched=coins.filter(c=>c.symbol.includes(q));const rows=matched.slice(0,300);
+  $('#coins').innerHTML=`<p class="sub">Showing ${rows.length} of ${matched.length} matching coins (sorted by 24h USDT volume).</p><table><tr><th>Coin</th><th>Price</th><th>24h</th><th>USDT volume</th><th>Coin volume</th><th>Markets</th></tr>
+  ${rows.map(c=>`<tr><td><a href="#" onclick="analyze('${esc(c.symbol)}');return false">${esc(c.symbol)}</a></td><td>${fmt(c.price)}</td>
   <td class="${c.change24h>=0?'pos':'neg'}">${c.change24h==null?'—':c.change24h.toFixed(2)+'%'}</td><td>${money(c.usdtVolume)}</td>
   <td>${c.coinVolume==null?'—':Number(c.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})}</td>
   <td>${c.perp?'<span class="badge">PERP</span>':''} ${c.spot?'<span class="badge">SPOT</span>':''}</td></tr>`).join('')}</table>`;}
 $('#coin-search').oninput=renderCoins;
 
+
+// Deep Direction — evidence-based math + separate experimental astro lean
+let lastDeepText='';
+function bodyTable(title,bodies){
+  if(!bodies||!bodies.length)return '';
+  return `<h4>${title}</h4><table><tr><th>Body</th><th>Longitude</th><th>Sign</th><th>Element</th><th>Motion</th></tr>
+  ${bodies.map(b=>`<tr><td>${esc(b.name)}</td><td>${b.longitude}°</td><td>${esc(b.sign)} ${b.degreeInSign}°</td><td>${esc(b.element)}</td><td>${b.retrograde?'<b>Retrograde</b>':b.motionDegPerDay!=null?b.motionDegPerDay+'°/day':'—'}</td></tr>`).join('')}</table>`;
+}
+function aspectList(title,rows){
+  if(!rows||!rows.length)return `<h4>${title}</h4><p>None within orb.</p>`;
+  return `<h4>${title} (${rows.length})</h4><table><tr><th>Aspect</th><th>Separation</th><th>Orb</th></tr>
+  ${rows.map(a=>`<tr><td>${esc(a.a)} ${esc(a.symbol)} ${esc(a.b)} (${esc(a.aspect)})</td><td>${a.separationDeg}°</td><td>${a.orbDeg}°</td></tr>`).join('')}</table>`;
+}
+function renderDeep(d){
+  const e=d.evidence,a=d.astro,m=d.math,mk=d.market,f=d.fundamentals;
+  const ladder=(rows,cls)=>rows.map(r=>`<tr><td>${fmt(r.price)}</td><td class="${cls}">${r.chance}%</td><td>${r.touches?r.touches+' touches':'ATR step'}</td></tr>`).join('');
+  const bar=(label,bull)=>`<p><b>${label}</b></p><div class="bar"><div class="bull" style="width:${bull}%">Bullish ${bull}%</div><div class="bear" style="width:${100-bull}%">Bearish ${100-bull}%</div></div>`;
+  lastDeepText=`${d.symbol}/USDT Deep Direction — ${d.verdict}. Price ${fmt(d.price)}. Evidence-based: Bullish ${e.bullishPct}% / Bearish ${e.bearishPct}%. Astrological lean (experimental, separate): Bullish ${a.leanBullishPct}%. Combined (90% evidence + 10% astro): Bullish ${d.combined.bullishPct}%. Invalidation: ${fmt(d.invalidationLevel)}. Analysis only, not financial advice. Astrology has no scientific evidence for predicting markets.`;
+  $('#deep-result').innerHTML=`
+  <h2>${esc(d.symbol)}/USDT — ${fmt(d.price)} <span class="badge">${esc(d.source||'live data')}</span></h2>
+  <h3>Direction verdict: ${esc(d.verdict)}</h3>
+  ${bar('Evidence-based probability (technical + volume + funding + market context)',e.bullishPct)}
+  ${bar('Combined view — 90% evidence + 10% astrological lean (experimental)',d.combined.bullishPct)}
+  <p class="sub">${esc(d.combined.formula)}</p>
+  <p>Invalidation level: <b>${fmt(d.invalidationLevel)}</b> — ${esc(d.invalidationNote)}</p>
+  <button type="button" id="deep-copy">Copy result summary</button>
+  <button type="button" id="deep-share">Share result</button>
+  <div class="grid"><div><h3>Bullish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderUp,'pos')}</table></div>
+  <div><h3>Bearish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderDown,'neg')}</table></div></div>
+
+  <h3>Mathematical / technical calculations</h3>
+  <p class="sub">${esc(e.method)}</p>
+  <p>Base 16-signal bullish: <b>${e.baseSignalBullishPct}%</b> · Timeframes: ${e.timeframes?Object.entries(e.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · '):'—'}</p>
+  <table><tr><th>Adjustment</th><th>Points</th><th>Reason</th></tr>
+  ${e.adjustments.map(x=>`<tr><td>Evidence adjustment</td><td>${x.points>=0?'+':''}${x.points}</td><td>${esc(x.text)}</td></tr>`).join('')||'<tr><td colspan="3">None</td></tr>'}</table>
+  <table><tr><th>Signal</th><th>Lean</th><th>Detail</th></tr>
+  ${e.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
+  <div class="grid">
+  <div><h4>Fibonacci (90d swing ${fmt(m.fibonacci.swingLow)} → ${fmt(m.fibonacci.swingHigh)}, ${m.fibonacci.uptrend?'low first':'high first'})</h4>
+  <table><tr><th>Retracement</th><th>Price</th></tr>${m.fibonacci.retracements.map(r=>`<tr><td>${r.ratio}</td><td>${fmt(r.price)}</td></tr>`).join('')}</table>
+  <table><tr><th>Extension</th><th>Price</th></tr>${m.fibonacci.extensions.map(r=>`<tr><td>${r.ratio}</td><td>${fmt(r.price)}</td></tr>`).join('')}</table></div>
+  <div><h4>Pivot points (previous daily candle)</h4>
+  ${m.pivots?`<table><tr><th>Level</th><th>Price</th></tr>${[['R3',m.pivots.r3],['R2',m.pivots.r2],['R1',m.pivots.r1],['Pivot',m.pivots.pivot],['S1',m.pivots.s1],['S2',m.pivots.s2],['S3',m.pivots.s3]].map(([k,v])=>`<tr><td>${k}</td><td>${fmt(v)}</td></tr>`).join('')}</table>`:'<p>Unavailable.</p>'}</div></div>
+  <p>Trend regression 30d: <b>${m.regression30d?m.regression30d.slopePctPerDay+'%/day, R² '+m.regression30d.r2+', 7d trend-line '+fmt(m.regression30d.projected7d)+', 30d trend-line '+fmt(m.regression30d.projected30d):'—'}</b><br>
+  Trend regression 90d: <b>${m.regression90d?m.regression90d.slopePctPerDay+'%/day, R² '+m.regression90d.r2:'—'}</b> <span class="sub">(extrapolation, not a forecast guarantee)</span></p>
+  <p>Volatility: ATR(4h) <b>${fmt(m.volatility.atr4h)}</b> (${m.volatility.atrPctOfPrice}% of price) · Realized vol 30d annualized <b>${m.volatility.realizedVol30dAnnualizedPct}%</b> · Daily move std <b>${m.volatility.dailyMoveStdPct}%</b></p>
+  ${m.volumeProfile?`<p>Volume profile (90d): point of control <b>${fmt(m.volumeProfile.pointOfControl)}</b>, value area <b>${fmt(m.volumeProfile.valueAreaLow)} – ${fmt(m.volumeProfile.valueAreaHigh)}</b>, price vs POC ${m.volumeProfile.priceVsPocPct}%</p>`:''}
+
+  <h3>Market, volume, whales, fundamentals</h3>
+  <p>Performance: 1d ${mk.performance.change1dPct}% · 7d ${mk.performance.change7dPct}% · 30d ${mk.performance.change30dPct}% · 90d ${mk.performance.change90dPct}%</p>
+  ${mk.relativeStrength?`<p>Relative strength vs BTC: 7d ${mk.relativeStrength.vsBtc7dPct}% · 30d ${mk.relativeStrength.vsBtc30dPct}% · ${esc(mk.relativeStrength.regime)}</p>`:''}
+  <p>24h USDT volume: <b>${money(mk.meta?mk.meta.usdtVolume:null)}</b> · Coin volume: <b>${mk.meta&&mk.meta.coinVolume!=null?Number(mk.meta.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} ${esc(d.symbol)}</b> · Funding: <b>${mk.meta&&mk.meta.funding!=null?(mk.meta.funding*100).toFixed(4)+'%':'—'}</b></p>
+  ${mk.whaleProxy?`<p>Whale-size volume proxy: largest hourly candle ${money(mk.whaleProxy.largestHourlyUsdt)} (${mk.whaleProxy.largestVsMedian}× median hour), latest hour ${mk.whaleProxy.latestHourVsMedian}× median. <span class="sub">${esc(mk.whaleProxy.note)}</span></p>`:''}
+  <p>Open interest: ${mk.openInterest?`<b>${mk.openInterest.coinAmount!=null?Number(mk.openInterest.coinAmount).toLocaleString()+' '+esc(d.symbol):'—'}</b> (~${money(mk.openInterest.usdtApprox)})`:'unavailable'} <span class="sub">${esc(mk.openInterestNote)}</span></p>
+  ${f?`<p>Fundamentals (${esc(f.source)}): ${esc(f.name||d.symbol)} · Market cap <b>${money(f.marketCap)}</b> (rank ${f.marketCapRank??'—'}) · FDV ${money(f.fullyDilutedValuation)} · Circulating supply ${f.circulatingSupply!=null?Number(f.circulatingSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · Total ${f.totalSupply!=null?Number(f.totalSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · Max ${f.maxSupply!=null?Number(f.maxSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · CoinGecko ATH ${fmt(f.ath)} (${f.athChangePct!=null?Number(f.athChangePct).toFixed(1)+'% from ATH':'—'})</p>`
+     :`<p>Fundamentals: unavailable from free public data for this symbol — not invented.</p>`}
+  <p class="sub">${esc(d.fundamentalsNote)}</p>
+  ${d.history?`<p>History: first fetched daily candle ${esc(d.history.firstDataDate.slice(0,10))} (${d.history.candlesFetched} candles), fetched-history high ${fmt(d.history.fetchedHistoryHigh)}, drawdown ${d.history.drawdownFromFetchedHighPct}%. <span class="sub">${esc(d.history.note)}</span></p>`:''}
+  <h4>Market news (links — no fabricated headlines)</h4>
+  <p class="sub">${esc(d.news.note)}</p>
+  <p>${d.news.links.map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}</a>`).join(' · ')}</p>
+
+  <div class="astro-box">
+  <h3>Astrological calculations — experimental / entertainment only</h3>
+  <p><b>Astrology has no scientific evidence for predicting markets.</b> This lean is shown separately and capped at 10% of the combined view. It does not guarantee success.</p>
+  ${bar('Astrological lean (separate, experimental)',a.leanBullishPct)}
+  <p class="sub">${esc(a.score.method)} ${esc(a.accuracyNote)}</p>
+  <table><tr><th>Points</th><th>Astro reason</th></tr>
+  ${a.score.reasons.map(r=>`<tr><td>${r.points>=0?'+':''}${r.points}</td><td>${esc(r.text)}</td></tr>`).join('')}</table>
+  <p>Moon phase now: <b>${esc(a.moonPhase.phaseName)}</b>, ${a.moonPhase.illuminationPct}% illuminated, age ${a.moonPhase.ageDays} days, ${a.moonPhase.waxing?'waxing':'waning'}.</p>
+  ${bodyTable('Current planetary positions (approximate, tropical zodiac)',a.bodies)}
+  ${aspectList('Current major aspects',a.aspects)}
+  ${a.natal?`<h4>Launch / birth chart parameters</h4>
+  <p>Launch date used: <b>${esc(a.natal.date.slice(0,10))}</b><br><span class="sub">Source: ${esc(a.natal.basis)}</span></p>
+  <p>Moon phase at launch: <b>${esc(a.natal.moonPhaseAtLaunch.phaseName)}</b>, ${a.natal.moonPhaseAtLaunch.illuminationPct}% illuminated.</p>
+  <p class="sub">${esc(a.natal.ascendantAndHouses)}</p>
+  ${bodyTable('Natal positions at launch date (approximate)',a.natal.bodies)}
+  ${aspectList('Natal aspects',a.natal.natalAspects)}
+  ${aspectList('Current transits aspecting natal positions',a.transitAspects)}
+  ${a.planetaryCycles?`<h4>Planetary cycles since launch</h4>
+  <p>Age: <b>${a.planetaryCycles.ageYears} years</b> (${a.planetaryCycles.ageDays} days) · Next solar return (launch anniversary) approx: <b>${esc(a.planetaryCycles.nextSolarReturnApprox.slice(0,10))}</b></p>
+  <table><tr><th>Planet cycle</th><th>Period</th><th>Returns completed</th><th>Cycle position</th><th>Next return approx</th></tr>
+  ${a.planetaryCycles.cycles.map(c=>`<tr><td>${esc(c.planet)}</td><td>${c.periodYears} years</td><td>${c.returnsCompleted}</td><td>${c.cycleFractionPct}%</td><td>${esc(c.nextReturnApprox.slice(0,10))}</td></tr>`).join('')}</table>`:''}
+  `:'<p>No launch/first-data date available, so no natal chart was invented.</p>'}
+  <h4>Upcoming dates to watch (next 30–90 days, approximate)</h4>
+  <table><tr><th>Date</th><th>Event</th><th>Kind</th></tr>
+  ${d.upcomingDatesToWatch.map(ev=>`<tr><td>${esc(ev.date.slice(0,10))}</td><td>${esc(ev.event)}</td><td>${esc(ev.kind)}</td></tr>`).join('')}</table>
+  </div>
+
+  <h3>Risks</h3><ul>${d.risks.map(r=>`<li>${esc(r)}</li>`).join('')}</ul>
+  <p class="sub">${esc(d.disclaimer)}</p>`;
+  const copyBtn=$('#deep-copy');
+  if(copyBtn)copyBtn.onclick=async()=>{
+    try{await navigator.clipboard.writeText(lastDeepText);copyBtn.textContent='Copied ✅';}
+    catch(e){const ta=document.createElement('textarea');ta.value=lastDeepText;document.body.appendChild(ta);ta.select();
+      try{document.execCommand('copy');copyBtn.textContent='Copied ✅';}catch(e2){copyBtn.textContent='Copy failed — select the text manually';}
+      ta.remove();}
+  };
+  const shareBtn=$('#deep-share');
+  if(shareBtn)shareBtn.onclick=async()=>{
+    if(navigator.share){try{await navigator.share({title:d.symbol+' Deep Direction',text:lastDeepText,url:location.href});}catch(e){}}
+    else if(copyBtn)copyBtn.click();
+  };
+}
+
+async function loadDeep(){
+  const q=$('#deep-symbol').value.trim()||'BTC';
+  $('#deep-result').textContent='Deep analyzing '+q+' — math, fundamentals, launch chart and transits…';
+  try{const d=await deepSymbol(q);$('#deep-symbol').value=d.symbol;renderDeep(d);}
+  catch(e){$('#deep-result').textContent='Error: '+e.message;}
+}
+$('#deep-form').onsubmit=e=>{e.preventDefault();loadDeep();};
+$('#deep-symbol').addEventListener('focus',async()=>{
+  if(coins.length)return;
+  try{const d=await coinsData();coins=d.coins;
+    $('#coin-suggestions').innerHTML=coins.slice(0,500).map(c=>`<option value="${esc(c.symbol)}">`).join('');}catch(e){}
+});
+window.deepAnalyze=sym=>{document.querySelector('[data-tab=deep]').click();$('#deep-symbol').value=sym;loadDeep();};
+
 // Dead Coin Revival / Top Gainers + browser notifications + PWA install
 function revivalTable(title,rows,full){
   if(!rows.length)return `<h3>${title} (0)</h3><p>None right now.</p>`;
   return `<h3>${title} (${rows.length})</h3><table class="revival"><tr><th>Coin</th><th>Price</th><th>24h</th><th>Volume (USDT / coin)</th><th>Volume surge</th><th>Recent high</th>${full?'<th>Revival score</th><th>Reasons</th>':''}</tr>
-  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}<br><span class="sub">gainer #${r.gainRank??'—'}</span></td>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}<br><span class="sub">gainer #${r.gainRank??'—'}</span></td>
   <td>${fmt(r.price)}</td><td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':'+'+r.change24h.toFixed(2)+'%'}</td>
   <td>${money(r.usdtVolume)}<br><span class="sub">${r.coinVolume==null?'—':Number(r.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${r.symbol}</span></td>
   <td>${r.volumeMultiple==null?'—':'<b>'+r.volumeMultiple+'×</b> prior avg'}${full&&r.priorAvgDailyVolume!=null?`<br><span class="sub">was ~${money(r.priorAvgDailyVolume)}/day</span>`:''}</td>
@@ -438,7 +1096,7 @@ function earlyTable(rows){
   return `<h3>Early activity — dead coins waking up (${rows.length})</h3>
   <p class="sub">First 15m volume/activity in dead or quiet coins, before the top gainers page. Whale-size = one 15m candle with whale-size notional vs the coin's quiet average (volume proxy only, not verified whale-wallet tracking).</p>
   <table class="revival"><tr><th>Coin</th><th>Stage</th><th>Price</th><th>Move so far</th><th>15m volume spike</th><th>Volume (USDT / coin)</th><th>Early score</th><th>Reasons</th></tr>
-  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}${r.whaleSize?'<br><span class="badge">WHALE-SIZE VOLUME</span>':''}</td>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}${r.whaleSize?'<br><span class="badge">WHALE-SIZE VOLUME</span>':''}</td>
   <td><b>${esc(r.stage)}</b></td><td>${fmt(r.price)}</td>
   <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':(r.change24h>=0?'+':'')+r.change24h.toFixed(2)+'%'} 24h<br><span class="sub">${r.move1hPct>=0?'+':''}${r.move1hPct}% last hour</span></td>
   <td><b>${r.spikeMultiple}×</b> quiet 15m avg<br><span class="sub">peak candle ${money(r.peakCandleUsdt)} · was ~${money(r.quietBaseline15mUsdt)}/15m (~${money(r.priorDailyEstUsdt)}/day)</span></td>
