@@ -456,72 +456,178 @@ let revivalBusy=false;
 async function loadRevival(notify){
   if(revivalBusy)return; revivalBusy=true;
   if(!notify)$('#revival').textContent='Scanning dead/quiet coins for first 15m volume/activity…';
-  try{const d=await revivalScan(); renderRevival(d); checkEarlyAlerts(d.early); checkRevivalAlerts(d.revival);}
+  try{const d=await revivalScan(); lastRevivalCheck=Date.now(); renderRevival(d); await checkNewCoinAlerts(d);}
   catch(e){if(!notify)$('#revival').textContent='Error: '+e.message;}
   revivalBusy=false;
 }
-$('#revival-refresh').onclick=()=>loadRevival(false);
+$('#revival-refresh').onclick=()=>loadRevival(true); // manual refresh also notifies on new coins
 
-// Browser notifications (Web Notifications API). Honest limit: these fire
-// while the page/app is open or installed and running. A static site has no
-// push server, so fully-closed alerts are not possible from this tool alone.
+// Browser notifications. IMPORTANT Android Chrome fix: `new Notification()`
+// throws "Illegal constructor. Use ServiceWorkerRegistration.showNotification()
+// instead" on Android, so notifications MUST be shown through the service
+// worker registration or they never reach the notification bar. Honest limit:
+// these fire while the page/app is open or installed and running. A static
+// site has no push server, so fully-closed alerts are not possible alone.
+let lastNotifyEvent='';
+function setNotifyEvent(msg){lastNotifyEvent=msg;notifyStatus();}
 function notifyStatus(){
   const el=$('#notify-status'); if(!el)return;
-  const btn=$('#notify-enable');
-  if(!('Notification' in window)){el.textContent='Browser notifications are not supported in this browser.';if(btn)btn.disabled=true;return;}
+  const btn=$('#notify-enable'); const testBtn=$('#notify-test');
+  if(!('Notification' in window)){el.textContent='Browser notifications are not supported in this browser.';if(btn)btn.disabled=true;if(testBtn)testBtn.hidden=true;return;}
   // One-time permission: once granted it is remembered by the browser (and
   // mirrored in localStorage) — we never ask again on later visits/alerts.
   if(Notification.permission==='granted'){try{localStorage.setItem('notifyEnabled','1');}catch(e){}
-    if(btn){btn.textContent='Browser alerts ON';btn.disabled=true;}}
-  else if(btn){btn.textContent='Enable browser alerts';btn.disabled=false;}
-  el.textContent=Notification.permission==='granted'
-    ?'Browser alerts are ON (permission granted once — you will not be asked again). You will be notified here in Chrome/your browser EARLY, as soon as a dead/quiet coin gets first volume/activity (15m spike 3×+ with whale-size or early score 55+, before the gainers page), checked automatically every 10 minutes while the app/page is open or installed and running. No alerts can be sent when it is fully closed (no push server).'
+    if(btn){btn.textContent='Browser alerts ON';btn.disabled=true;}
+    if(testBtn)testBtn.hidden=false;}
+  else{if(btn){btn.textContent='Enable browser alerts';btn.disabled=false;}
+    if(testBtn)testBtn.hidden=true;}
+  const base=Notification.permission==='granted'
+    ?'Browser alerts are ON (permission granted once — you will not be asked again). Automatic check every 10 minutes while the app/page is open or installed and running; a notification is sent when a NEW coin enters the Early activity or Dead coin revival list, or the Top gainers top 10. Use "Send test notification" to verify alerts reach your notification bar. No alerts can be sent when fully closed (no push server; Chrome may also limit periodic background sync).'
     :Notification.permission==='denied'
-    ?'Browser alerts are blocked. Allow notifications for this site in Chrome site settings, then press Enable browser alerts again.'
-    :'Press Enable browser alerts to allow Chrome/browser notifications for early dead-coin activity and revival coins. Alerts work while the app/page is open or installed and running; they cannot be sent when fully closed (no push server).';
+    ?'Browser alerts are blocked. In Chrome: tap the lock/site icon in the address bar (or ⋮ menu → Settings → Site settings → Notifications), allow notifications for this site, then press Enable browser alerts again and use Send test notification to verify.'
+    :'Press Enable browser alerts to allow Chrome/browser notifications. You will immediately get a confirmation test notification, then automatic checks every 10 minutes notify you when new early/revival/gainer coins appear, while the app/page is open or installed and running. They cannot be sent when fully closed (no push server).';
+  el.textContent=lastNotifyEvent?base+' '+lastNotifyEvent:base;
 }
-function checkEarlyAlerts(rows){
-  if(!('Notification' in window)||Notification.permission!=='granted')return;
-  let seen={}; try{seen=JSON.parse(localStorage.getItem('earlyNotified')||'{}');}catch(e){}
-  const now=Date.now(); let sent=0;
-  for(const r of rows||[]){
-    if(!r.alertWorthy||sent>=3)continue;
-    const prev=seen[r.symbol];
-    if(prev&&now-prev.t<6*3600*1000&&r.earlyScore<(prev.score||0)+15)continue; // dedupe 6h unless score jumps
-    try{new Notification(`Early activity: ${r.symbol} dead coin waking up`,{
-      body:`15m volume ${r.spikeMultiple}× quiet average${r.whaleSize?' · whale-size volume':''} · price move so far ${r.change24h>=0?'+':''}${r.change24h.toFixed(2)}% in 24h · Early score ${r.earlyScore}/100. Analysis only, not financial advice.`,
-      icon:'icons/icon.svg',tag:'early-'+r.symbol});}catch(e){}
-    seen[r.symbol]={t:now,score:r.earlyScore}; sent++;
+async function ensureSwRegistration(){
+  if(!('serviceWorker' in navigator))return null;
+  let reg=await navigator.serviceWorker.getRegistration();
+  if(!reg)reg=await navigator.serviceWorker.register('sw.js');
+  // serviceWorker.ready only resolves once a worker is active; race it so a
+  // broken registration cannot hang notification delivery forever.
+  const ready=await Promise.race([navigator.serviceWorker.ready,
+    new Promise(res=>setTimeout(()=>res(null),4000))]);
+  return ready||reg;
+}
+async function showBrowserNotification(title,body,tag){
+  if(!('Notification' in window)){setNotifyEvent('Notification failed: not supported in this browser.');return false;}
+  if(Notification.permission!=='granted'){setNotifyEvent('Notification not sent: permission is '+Notification.permission+'. Allow notifications for this site in Chrome site settings.');return false;}
+  const options={body,icon:'icons/icon.svg',badge:'icons/icon.svg',tag:tag||'crypto-analyzer',
+    renotify:true,vibrate:[200,100,200],timestamp:Date.now(),data:{url:location.href}};
+  try{
+    const reg=await ensureSwRegistration();
+    if(reg&&reg.showNotification){await reg.showNotification(title,options);return true;}
+    throw new Error('no service worker registration');
+  }catch(e){
+    console.error('Service-worker notification failed, trying page Notification:',e);
+    try{new Notification(title,options);return true;}
+    catch(e2){
+      console.error('Notification failed:',e2);
+      setNotifyEvent('Notification FAILED to show ('+(e2&&e2.message?e2.message:e2)+'). Check Chrome site settings → Notifications = Allow for this site, and that notifications are not silenced for Chrome in Android settings.');
+      return false;
+    }
   }
-  localStorage.setItem('earlyNotified',JSON.stringify(seen));
 }
-function checkRevivalAlerts(rows){
-  if(!('Notification' in window)||Notification.permission!=='granted')return;
-  let seen={}; try{seen=JSON.parse(localStorage.getItem('revivalNotified')||'{}');}catch(e){}
-  const now=Date.now(); let sent=0;
-  for(const r of rows||[]){
-    if(!r.alertWorthy||sent>=3)continue;
-    const prev=seen[r.symbol];
-    if(prev&&now-prev.t<6*3600*1000&&r.revivalScore<(prev.score||0)+15)continue; // dedupe 6h unless score jumps
-    try{new Notification(`Revival alert: ${r.symbol} +${r.change24h.toFixed(1)}% in 24h`,{
-      body:`Volume ${r.volumeMultiple}× prior average · Revival score ${r.revivalScore}/100${r.isNewRecentHigh?' · New recent high':''}. Analysis only, not financial advice.`,
-      icon:'icons/icon.svg',tag:'revival-'+r.symbol});}catch(e){}
-    seen[r.symbol]={t:now,score:r.revivalScore}; sent++;
+async function sendTestNotification(){
+  const ok=await showBrowserNotification('Crypto Analyzer alerts are working ✅',
+    'Test notification: early dead-coin, revival and top-gainer alerts will appear here in your notification bar. Automatic check every 10 minutes while the app is open/installed.',
+    'crypto-analyzer-test');
+  setNotifyEvent(ok?'Test notification sent at '+new Date().toLocaleTimeString()+' — check your notification bar. If nothing appeared, allow notifications for this site in Chrome site settings and check Android notification settings for Chrome.'
+    :'Test notification could not be shown — see the error above.');
+  return ok;
+}
+// NOTIFY-SELECT-START (pure logic, no DOM — unit-tested in Node)
+// Decide which coins are NEW in Early / Revival / Top-gainers-top-10 vs the
+// previous check. prevSeen=null means first-ever load: seed silently.
+// Overflow beyond maxAlerts stays unseen so it can notify on the next check.
+function selectNewCoinAlerts(prevSeen,lists,notified,now,maxAlerts){
+  const cats=[['early',lists.early||[]],['revival',lists.revival||[]],
+    ['gainers',(lists.topGainers||[]).slice(0,10)]];
+  const current={}; for(const [cat,rows] of cats)current[cat]=rows.map(r=>r.symbol);
+  if(!prevSeen)return{alerts:[],nextSeen:current,seeded:true};
+  const alerts=[]; const picked=new Set(); const overflow={early:[],revival:[],gainers:[]};
+  for(const [cat,rows] of cats){
+    const prev=new Set(prevSeen[cat]||[]);
+    for(const r of rows){
+      if(prev.has(r.symbol)||picked.has(r.symbol))continue;
+      const score=r.earlyScore??r.revivalScore??Math.round(r.change24h||0);
+      const last=(notified||{})[r.symbol];
+      if(last&&now-last.t<2*3600*1000&&score<(last.score||0)+15)continue; // 2h cooldown, score jump bypasses
+      if(alerts.length>=(maxAlerts||3)){overflow[cat].push(r.symbol);continue;}
+      picked.add(r.symbol); alerts.push({category:cat,row:r,score});
+    }
   }
-  localStorage.setItem('revivalNotified',JSON.stringify(seen));
+  const nextSeen={};
+  for(const [cat] of cats)nextSeen[cat]=current[cat].filter(s=>!overflow[cat].includes(s));
+  return{alerts,nextSeen,seeded:false};
 }
-$('#notify-enable').onclick=async()=>{
+// NOTIFY-SELECT-END
+function alertText(a){
+  const r=a.row;
+  if(a.category==='early')return{title:`Early activity: ${r.symbol} dead coin waking up`,
+    body:`15m volume ${r.spikeMultiple}× quiet average${r.whaleSize?' · whale-size volume':''} · price move so far ${r.change24h>=0?'+':''}${Number(r.change24h||0).toFixed(2)}% in 24h · Early score ${r.earlyScore}/100. Analysis only, not financial advice.`,
+    tag:'early-'+r.symbol};
+  if(a.category==='revival')return{title:`Revival alert: ${r.symbol} ${r.change24h>=0?'+':''}${Number(r.change24h||0).toFixed(1)}% in 24h`,
+    body:`Volume ${r.volumeMultiple}× prior average · Revival score ${r.revivalScore}/100${r.isNewRecentHigh?' · New recent high':''}. Analysis only, not financial advice.`,
+    tag:'revival-'+r.symbol};
+  return{title:`Top gainer: ${r.symbol} ${r.change24h>=0?'+':''}${Number(r.change24h||0).toFixed(1)}% in 24h`,
+    body:`New in the Top gainers top 10 (gainer #${r.gainRank??'—'})${r.volumeMultiple!=null?' · Volume '+r.volumeMultiple+'× prior average':''}. Analysis only, not financial advice.`,
+    tag:'gainer-'+r.symbol};
+}
+async function checkNewCoinAlerts(d){
+  let state=null; try{state=JSON.parse(localStorage.getItem('revivalSeenV2')||'null');}catch(e){}
+  const now=Date.now();
+  // Users of the old broken version already granted permission but have no
+  // seen-list: treat current coins as new so the fixed alerts actually fire.
+  const legacyGranted=!state&&('Notification' in window)&&Notification.permission==='granted'
+    &&localStorage.getItem('notifyEnabled')==='1';
+  const prevSeen=state?state.seen:(legacyGranted?{early:[],revival:[],gainers:[]}:null);
+  const notified=state&&state.notified?state.notified:{};
+  const sel=selectNewCoinAlerts(prevSeen,d,notified,now,3);
+  const granted=('Notification' in window)&&Notification.permission==='granted';
+  let sent=0;
+  if(granted&&sel.alerts.length){
+    for(const a of sel.alerts){
+      const t=alertText(a);
+      const ok=await showBrowserNotification(t.title,t.body,t.tag);
+      if(ok){notified[a.row.symbol]={t:now,score:a.score};sent++;}
+      else{ // do not mark seen/notified: retry on the next check
+        sel.nextSeen[a.category]=sel.nextSeen[a.category].filter(s=>s!==a.row.symbol);}
+    }
+  }else if(!granted&&sel.alerts.length){
+    // No permission yet: still record seen so enabling later does not spam
+    // old coins; the confirmation test notification proves delivery.
+  }
+  try{localStorage.setItem('revivalSeenV2',JSON.stringify({seen:sel.nextSeen,notified,lastCheck:now}));}catch(e){}
+  if(sent)setNotifyEvent(sent+' new-coin notification(s) sent at '+new Date(now).toLocaleTimeString()+'.');
+  else if(granted)setNotifyEvent('Last automatic check '+new Date(now).toLocaleTimeString()+': no new early/revival/top-10 gainer coins since the previous check.');
+  return sent;
+}
+async function registerPeriodicSync(){
+  try{
+    const reg=await ensureSwRegistration();
+    if(reg&&'periodicSync' in reg){
+      await reg.periodicSync.register('revival-check',{minInterval:10*60*1000});
+      console.log('Periodic background sync registered (Chrome may limit how often it actually runs).');
+    }
+  }catch(e){console.log('Periodic background sync not available:',e&&e.message?e.message:e);}
+}
+const notifyEnableBtn=$('#notify-enable');
+if(notifyEnableBtn)notifyEnableBtn.onclick=async()=>{
   if(!('Notification' in window)){notifyStatus();return;}
-  if(Notification.permission!=='granted'){try{await Notification.requestPermission();}catch(e){}}
+  const wasGranted=Notification.permission==='granted';
+  if(!wasGranted){try{await Notification.requestPermission();}catch(e){console.error('requestPermission failed:',e);}}
   notifyStatus();
-  if(Notification.permission==='granted')loadRevival(true);
+  if(Notification.permission==='granted'){
+    await registerPeriodicSync();
+    await sendTestNotification(); // immediate confirmation the bar works
+    loadRevival(true);
+  }else{
+    setNotifyEvent('Permission is '+Notification.permission+'. Allow notifications for this site in Chrome site settings, then try again.');
+  }
 };
-setInterval(()=>{ // automatic detection every 10 minutes while open; notify when an early-activity coin is found
-  if(document.visibilityState==='visible'||('Notification' in window&&Notification.permission==='granted'))loadRevival(true);
-},10*60*1000);
+const notifyTestBtn=$('#notify-test');
+if(notifyTestBtn)notifyTestBtn.onclick=()=>sendTestNotification();
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',e=>{
+  if(e.data&&e.data.type==='revival-check')loadRevival(true);});
+let lastRevivalCheck=0;
+setInterval(()=>{ // automatic detection every 10 minutes while open/installed
+  if(Date.now()-lastRevivalCheck>=10*60*1000)loadRevival(true);
+},60*1000);
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible'&&Date.now()-lastRevivalCheck>=10*60*1000)loadRevival(true);});
 
 // Installable PWA (Chrome): service worker + install prompt
-if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
+if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').then(()=>{if('Notification' in window&&Notification.permission==='granted')registerPeriodicSync();}).catch(e=>console.error('Service worker registration failed:',e));});}
 let deferredInstall=null;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e;const b=$('#install-app');if(b)b.hidden=false;});
 const installBtn=$('#install-app');

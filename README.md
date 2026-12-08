@@ -55,9 +55,8 @@ and cannot alert when fully closed (no push server).
   15m spike multiple, quiet baseline, both USDT and coin volume, move so
   far, a 0–100 early score and reasons. "Whale-size" is a volume proxy only
   — public ticker/candle APIs do not identify wallets, so it is not verified
-  whale-wallet tracking. When an early coin crosses the alert threshold
-  (15m spike 3×+ with at least $15k peak-candle notional and early score
-  55+ or whale-size volume), a browser notification is sent (see below).
+  whale-wallet tracking. When a coin newly enters the Early activity list,
+  a browser notification is sent (see below).
 - **Dead Coin Revival / Top Gainers** — scans Binance/Gate.io listed coins
   for dead or quiet coins (low prior ~30-day average daily volume, flat prior
   price) that suddenly get volume and price hype: 24h gain and gainer rank,
@@ -70,16 +69,32 @@ and cannot alert when fully closed (no push server).
 - **Browser notifications** — press **Enable browser alerts** in the
   Revival / Gainers tab and allow notifications **once** — the permission is
   remembered by the browser, you are not asked again on later visits, and
-  regular notifications resume automatically. While the app/page is open
-  or installed and running, dead/quiet coin detection runs automatically
-  every 10 minutes (first check on page load) and shows a Chrome/browser
-  notification EARLY, as soon as a dead/quiet coin gets first
-  volume/activity or whale-size volume, before the gainers page — and also
-  when a revival coin crosses its threshold (revival score 60+, or +15% in
-  24h with 3× volume). Notifications are deduped so
-  the same coin does not spam (6-hour cooldown unless its score jumps).
-  Honest limit: there is no push server, so alerts cannot be sent when the
-  app/page is fully closed.
+  regular notifications resume automatically. Enabling immediately sends a
+  confirmation test notification, and a **Send test notification** button
+  stays available whenever permission is granted so you can verify alerts
+  reach your notification bar. Notifications are shown through the service
+  worker (`registration.showNotification`) — required on Android Chrome,
+  where `new Notification()` from the page throws and silently shows
+  nothing. While the app/page is open or installed and running, detection
+  runs automatically every 10 minutes (first check on page load, and again
+  when you return to the tab after 10+ minutes) and notifies when a **new**
+  coin enters the Early activity list, the Dead coin revival list, or the
+  Top gainers top 10 (max 3 per check, 2-hour per-coin cooldown unless its
+  score jumps; a coin that leaves a list and later re-enters can notify
+  again). The first-ever load only seeds the seen-lists so you are not
+  spammed; new coins since your last visit notify on the first check.
+  Periodic background sync is registered where Chrome supports it, but
+  Chrome may limit how often it runs. Honest limit: there is no push
+  server, so alerts cannot be sent when the app/page is fully closed.
+  **Troubleshooting — no notification in the bar?** 1) Open the Revival /
+  Gainers tab and press **Send test notification**. 2) If nothing appears,
+  in Chrome tap the lock/site icon in the address bar (or ⋮ menu →
+  Settings → Site settings → Notifications) and set this site to
+  **Allow**. 3) Check Android Settings → Apps → Chrome → Notifications is
+  on and not silenced, and Do Not Disturb is off. 4) Reload the page once
+  after updating so the new service worker (cache `crypto-analyzer-v3`)
+  takes over, then test again. The status line under the buttons reports
+  the last check and any notification error instead of failing silently.
 - **Installable app (PWA)** — both versions are Chrome-installable
   (manifest + service worker + icons). In Chrome, open the site, then use the
   install icon in the address bar, or menu → **Install app** / **Add to Home
