@@ -101,7 +101,7 @@ function levelState(candles){
 // API is geo-blocked in some regions (HTTP 451) and sends no CORS header there.
 // Spot: Binance public data API (data-api.binance.vision, CORS *), Gate.io spot fallback.
 const GATE='https://api.gateio.ws/api/v4';
-const DENYLIST=new Set(['NVDA','NVDAB','TSLA','TSLAB','SPY','QQQ','COIN','MSTR','MSTRB','SOXL','SKHYNIX','OPENAI','WDC','AAPL','MSFT','AMZN','GOOGL','GOOG','META','AMD','INTC','NFLX','BABA','XAU','XAG','WTI','BRENT','USOIL','UKOIL','NATGAS','SPX','NDX','DJI','VIX','EUR','GBP','JPY','SOXS','CL','BZ','MU','EWY','SPCX','SKHY','SNDK','DRAM','ITA']);
+const DENYLIST=new Set(['NVDA','NVDAB','TSLA','TSLAB','SPY','QQQ','COIN','MSTR','MSTRB','SOXL','SKHYNIX','OPENAI','WDC','AAPL','MSFT','AMZN','GOOGL','GOOG','META','AMD','INTC','NFLX','BABA','XAU','XAG','WTI','BRENT','USOIL','UKOIL','NATGAS','SPX','NDX','DJI','VIX','EUR','GBP','JPY','SOXS','CL','BZ','MU','EWY','SPCX','SKHY','SNDK','DRAM','ITA','MRVL','HOOD','TQQQ','TQQQX','SQQQ','PLTR','AVGO','ORCL','SMCI']);
 const STABLES=new Set(['USDC','FDUSD','DAI','TUSD','USDP','PYUSD','USDD','FRAX','LUSD','GUSD','BUSD','USD1','USDE']);
 const isDenied=sym=>DENYLIST.has(sym)||STABLES.has(sym)||/(3L|3S|5L|5S)$/.test(sym);
 async function getJSON(url){const r=await fetch(url);if(!r.ok)throw new Error(r.status+' '+url);return r.json();}
@@ -231,8 +231,83 @@ function scoreRevival(coin,candles,gainRank){
     distanceToRecentHighPct:+distanceToRecentHighPct.toFixed(2),isNewRecentHigh,nearRecentHigh,wasQuiet,wasFlat,
     revivalScore,reasons,alertWorthy:revivalScore>=60||((coin.change24h||0)>=15&&volumeMultiple>=3)};
 }
+
+/* Early activity: dead/quiet coins waking up BEFORE the gainers page.
+   Same logic as lib/revival.js. Whale-size = volume proxy only, public APIs
+   do not identify wallets. */
+function earlyCandidates(coins,nowMs=Date.now()){
+  const liquid=coins.filter(c=>c.price>0&&(c.usdtVolume||0)>=20000&&c.change24h!=null);
+  const byGain=[...coins.filter(c=>c.price>0&&(c.usdtVolume||0)>=50000&&c.change24h!=null)]
+    .sort((a,b)=>b.change24h-a.change24h);
+  const gainRank=new Map(byGain.map((c,i)=>[c.symbol,i+1]));
+  const modest=liquid.filter(c=>c.change24h>=0.5&&c.change24h<=12&&(c.usdtVolume||0)>=50000)
+    .sort((a,b)=>b.change24h-a.change24h).slice(0,40);
+  const quietBand=liquid.filter(c=>(c.usdtVolume||0)<=5000000&&c.change24h>=-5&&c.change24h<=10)
+    .sort((a,b)=>(b.usdtVolume||0)-(a.usdtVolume||0)).slice(0,40);
+  const dead=liquid.filter(c=>(c.usdtVolume||0)<=1000000&&Math.abs(c.change24h)<5)
+    .sort((a,b)=>a.symbol.localeCompare(b.symbol));
+  const offset=dead.length?(Math.floor(nowMs/600000)*32)%dead.length:0; // rotate every 10-min check
+  const rotating=dead.slice(offset,offset+32);
+  const seen=new Set(),pool=[];
+  for(const c of[...modest,...quietBand,...rotating])
+    if(!seen.has(c.symbol)){seen.add(c.symbol);pool.push(c);}
+  return{pool,gainRank,deadListed:dead.length};
+}
+function scoreEarly(coin,candles,gainRank){
+  if(!candles||candles.length<40)return null;
+  const qv=candles.map(c=>c.quoteVolume||c.volume*c.c);
+  const closed=candles.slice(0,-1),cqv=qv.slice(0,-1);
+  const prior=cqv.slice(-84,-4);
+  if(prior.length<24)return null;
+  const base=Math.max(_median(prior),avg(prior)*0.5,1);
+  const lastClosed=cqv[cqv.length-1],forming=qv[qv.length-1];
+  const peakCandle=Math.max(lastClosed,forming);
+  const spike=peakCandle/base,spikeClosed=lastClosed/base,spikeForming=forming/base;
+  const recent3=cqv.slice(-3).reduce((s,x)=>s+x,0),prior3=cqv.slice(-6,-3).reduce((s,x)=>s+x,0);
+  const acceleration=prior3>0?recent3/prior3:0;
+  const priorDailyEst=base*96;
+  const maxCandle4=Math.max(...qv.slice(-4));
+  const whaleMultiple=maxCandle4/base;
+  const whaleSize=maxCandle4>=Math.max(25000,8*base)||maxCandle4>=250000;
+  const move1h=closed.length>4&&closed[closed.length-5].c?(closed[closed.length-1].c/closed[closed.length-5].c-1)*100:0;
+  const move15m=closed.length>1&&closed[closed.length-2].c?(closed[closed.length-1].c/closed[closed.length-2].c-1)*100:0;
+  const change24h=coin.change24h||0;
+  const stage=(change24h>=15||(gainRank&&gainRank<=15))?'Gainer (late)':change24h>=10?'Waking':'Early';
+  const spikeScore=_clamp(Math.log2(Math.max(spike,1))/5,0,1)*40;
+  const accelScore=_clamp((acceleration-1)/3,0,1)*15;
+  const quietScore=_clamp(1-Math.log10(Math.max(priorDailyEst,10000)/10000)/2.7,0,1)*15;
+  const priceScore=(change24h>=-2&&change24h<=8?1:change24h>8&&change24h<=15?0.55:change24h>15?0.2:0.35)*15;
+  const whaleScore=(whaleSize?1:_clamp(whaleMultiple/8,0,0.8))*15;
+  const earlyScore=Math.round(spikeScore+accelScore+quietScore+priceScore+whaleScore);
+  const reasons=[];
+  reasons.push(`15m volume ${spike.toFixed(1)}x its quiet 15m average (${forming>=lastClosed?'still-forming':'just-closed'} candle $${Math.round(peakCandle).toLocaleString()})`);
+  if(acceleration>=1.8)reasons.push(`Volume accelerating: last 3 closed 15m candles ${acceleration.toFixed(1)}x the 3 before`);
+  if(whaleSize)reasons.push(`Whale-size volume: $${Math.round(maxCandle4).toLocaleString()} in one 15m candle (${whaleMultiple.toFixed(1)}x its quiet average) — volume proxy only, not verified whale-wallet tracking`);
+  reasons.push(`Was quiet: ~$${Math.round(priorDailyEst).toLocaleString()}/day baseline volume; price move so far ${change24h>=0?'+':''}${change24h.toFixed(2)}% in 24h, ${move1h>=0?'+':''}${move1h.toFixed(2)}% in the last hour`);
+  return{symbol:coin.symbol,price:coin.price,change24h:coin.change24h,gainRank:gainRank||null,
+    usdtVolume:coin.usdtVolume,coinVolume:coin.coinVolume,funding:coin.funding??null,perp:!!coin.perp,spot:!!coin.spot,
+    stage,earlyScore,spikeMultiple:+spike.toFixed(2),spikeClosed:+spikeClosed.toFixed(2),spikeForming:+spikeForming.toFixed(2),
+    acceleration:+acceleration.toFixed(2),peakCandleUsdt:Math.round(peakCandle),
+    quietBaseline15mUsdt:Math.round(base),priorDailyEstUsdt:Math.round(priorDailyEst),
+    whaleSize,whaleMultiple:+whaleMultiple.toFixed(2),maxCandleUsdt:Math.round(maxCandle4),
+    move1hPct:+move1h.toFixed(2),move15mPct:+move15m.toFixed(2),reasons,
+    alertWorthy:stage!=='Gainer (late)'&&spike>=3&&peakCandle>=15000&&(earlyScore>=55||whaleSize)};
+}
+function earlyList(rows){
+  return rows.filter(Boolean)
+    .filter(r=>r.priorDailyEstUsdt<=5000000&&r.spikeMultiple>=2.5&&r.peakCandleUsdt>=5000
+      &&(r.change24h||0)>=-5&&r.move1hPct>=-2&&r.earlyScore>=35)
+    .sort((a,b)=>b.earlyScore-a.earlyScore).slice(0,25);
+}
+const EARLY_RULES='Early activity: dead/quiet listed coins (quiet baseline up to ~$5M/day) watched on 15m candles for first activity before they reach the top gainers — latest forming/just-closed 15m volume vs the coin\'s own quiet 15m average (median of ~20h of prior candles), volume acceleration across consecutive candles, and whale-size single-candle notional. Whale-size is a volume proxy only; public APIs do not identify wallets, so it is not verified whale-wallet tracking. Stage: Early = 24h move under +10%, Waking = +10% to +15%, Gainer (late) = +15% or top-15 gainer. Early score 0-100 blends spike size, acceleration, prior quietness, small price move so far, and whale-size volume. Detection runs automatically every 10 minutes while the app/page is open (first check on page load).';
+
 async function revivalScanRaw(){const coins=await allCoins();
-  const {pool,gainRank}=revivalCandidates(coins,48);
+  const earlySel=earlyCandidates(coins);
+  const earlyRows=await mapLimit(earlySel.pool,8,async c=>{const d=await candles(c.symbol,'15m',120);
+    const r=scoreEarly(c,d.candles,earlySel.gainRank.get(c.symbol));
+    return r?{...r,source:d.source}:null;});
+  const early=earlyList(earlyRows);
+  const {pool,gainRank}=revivalCandidates(coins,40);
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'1d',200);
     const r=scoreRevival(c,d.candles,gainRank.get(c.symbol));
     return r?{...r,source:d.source}:null;});
@@ -245,10 +320,11 @@ async function revivalScanRaw(){const coins=await allCoins();
       coinVolume:c.coinVolume,perp:!!c.perp,spot:!!c.spot,volumeMultiple:r?r.volumeMultiple:null,
       revivalScore:r?r.revivalScore:null,distanceToRecentHighPct:r?r.distanceToRecentHighPct:null,
       isNewRecentHigh:r?r.isNewRecentHigh:null};});
-  return{revival,topGainers,scanned:rows.length,candidates:pool.length,listed:coins.length,
-    rules:'Dead Coin Revival: coins that were quiet/flat before (low prior ~30-day average daily volume, small prior price move) and suddenly get volume + price hype. Volume multiple = 24h USDT volume vs prior ~30-day daily average (median-based). Recent high = highest daily candle in the fetched history (up to 200 days) — public candle APIs do not give a verified all-time high, so it is not labelled ATH. Revival score 0-100 blends volume surge, 24h gain, prior quietness, prior flatness and closeness to the recent high.',
-    note:'Live scan in your browser: Binance spot via public data API (Gate.io spot fallback) plus Gate.io USDT perpetuals. Estimates only, not financial advice.'};}
-const revivalScan=()=>cached('revival',180000,revivalScanRaw);
+  return{early,revival,topGainers,scanned:rows.length,earlyScanned:earlyRows.length,
+    candidates:pool.length,earlyCandidates:earlySel.pool.length,listed:coins.length,
+    rules:EARLY_RULES+' Dead Coin Revival: coins that were quiet/flat before (low prior ~30-day average daily volume, small prior price move) and suddenly get volume + price hype. Volume multiple = 24h USDT volume vs prior ~30-day daily average (median-based). Recent high = highest daily candle in the fetched history (up to 200 days) — public candle APIs do not give a verified all-time high, so it is not labelled ATH. Revival score 0-100 blends volume surge, 24h gain, prior quietness, prior flatness and closeness to the recent high.',
+    note:'Live scan in your browser: Binance spot via public data API (Gate.io spot fallback) plus Gate.io USDT perpetuals. Early detection runs automatically every 10 minutes while the app/page is open (first check on page load). Estimates only, not financial advice.'};}
+const revivalScan=()=>cached('revival',90000,revivalScanRaw);
 
 
 // ---- UI ----
@@ -357,16 +433,30 @@ function revivalTable(title,rows,full){
   <td>${r.isNewRecentHigh?'<span class="pos"><b>New recent high</b></span>':r.distanceToRecentHighPct==null?'—':Math.abs(r.distanceToRecentHighPct).toFixed(1)+'% below recent high'}</td>
   ${full?`<td><span class="score ${r.revivalScore>=60?'hot':''}">${r.revivalScore}/100</span></td><td>${(r.reasons||[]).map(esc).join('<br>')}</td>`:''}</tr>`).join('')}</table>`;
 }
+function earlyTable(rows){
+  if(!rows||!rows.length)return `<h3>Early activity — dead coins waking up (0)</h3><p>None right now. Quiet coins are checked automatically every 10 minutes while this page/app is open.</p>`;
+  return `<h3>Early activity — dead coins waking up (${rows.length})</h3>
+  <p class="sub">First 15m volume/activity in dead or quiet coins, before the top gainers page. Whale-size = one 15m candle with whale-size notional vs the coin's quiet average (volume proxy only, not verified whale-wallet tracking).</p>
+  <table class="revival"><tr><th>Coin</th><th>Stage</th><th>Price</th><th>Move so far</th><th>15m volume spike</th><th>Volume (USDT / coin)</th><th>Early score</th><th>Reasons</th></tr>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}${r.whaleSize?'<br><span class="badge">WHALE-SIZE VOLUME</span>':''}</td>
+  <td><b>${esc(r.stage)}</b></td><td>${fmt(r.price)}</td>
+  <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':(r.change24h>=0?'+':'')+r.change24h.toFixed(2)+'%'} 24h<br><span class="sub">${r.move1hPct>=0?'+':''}${r.move1hPct}% last hour</span></td>
+  <td><b>${r.spikeMultiple}×</b> quiet 15m avg<br><span class="sub">peak candle ${money(r.peakCandleUsdt)} · was ~${money(r.quietBaseline15mUsdt)}/15m (~${money(r.priorDailyEstUsdt)}/day)</span></td>
+  <td>${money(r.usdtVolume)}<br><span class="sub">${r.coinVolume==null?'—':Number(r.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${r.symbol}</span></td>
+  <td><span class="score ${r.earlyScore>=55?'hot':''}">${r.earlyScore}/100</span></td>
+  <td>${(r.reasons||[]).map(esc).join('<br>')}</td></tr>`).join('')}</table>`;
+}
 function renderRevival(d){
-  $('#revival').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} candidate coins from ${d.listed} listed. ${esc(d.note||'')}</p>`+
+  $('#revival').innerHTML=`<p class="sub">${esc(d.rules)} Early-scanned ${d.earlyScanned??'—'} quiet coins and ${d.scanned} revival candidates from ${d.listed} listed. ${esc(d.note||'')}</p>`+
+    earlyTable(d.early)+
     revivalTable('Dead coin revival — quiet coins suddenly getting volume + hype',d.revival,true)+
     revivalTable('Top gainers (24h)',d.topGainers,false);
 }
 let revivalBusy=false;
 async function loadRevival(notify){
   if(revivalBusy)return; revivalBusy=true;
-  if(!notify)$('#revival').textContent='Scanning dead/quiet coins for sudden volume + hype…';
-  try{const d=await revivalScan(); renderRevival(d); checkRevivalAlerts(d.revival);}
+  if(!notify)$('#revival').textContent='Scanning dead/quiet coins for first 15m volume/activity…';
+  try{const d=await revivalScan(); renderRevival(d); checkEarlyAlerts(d.early); checkRevivalAlerts(d.revival);}
   catch(e){if(!notify)$('#revival').textContent='Error: '+e.message;}
   revivalBusy=false;
 }
@@ -385,10 +475,25 @@ function notifyStatus(){
     if(btn){btn.textContent='Browser alerts ON';btn.disabled=true;}}
   else if(btn){btn.textContent='Enable browser alerts';btn.disabled=false;}
   el.textContent=Notification.permission==='granted'
-    ?'Browser alerts are ON (permission granted once — you will not be asked again). You will be notified here in Chrome/your browser when a revival coin crosses the alert threshold (score 60+, or +15% with 3× volume), checked every 5 minutes while the app/page is open or installed and running. No alerts can be sent when it is fully closed (no push server).'
+    ?'Browser alerts are ON (permission granted once — you will not be asked again). You will be notified here in Chrome/your browser EARLY, as soon as a dead/quiet coin gets first volume/activity (15m spike 3×+ with whale-size or early score 55+, before the gainers page), checked automatically every 10 minutes while the app/page is open or installed and running. No alerts can be sent when it is fully closed (no push server).'
     :Notification.permission==='denied'
     ?'Browser alerts are blocked. Allow notifications for this site in Chrome site settings, then press Enable browser alerts again.'
-    :'Press Enable browser alerts to allow Chrome/browser notifications for revival coins. Alerts work while the app/page is open or installed and running; they cannot be sent when fully closed (no push server).';
+    :'Press Enable browser alerts to allow Chrome/browser notifications for early dead-coin activity and revival coins. Alerts work while the app/page is open or installed and running; they cannot be sent when fully closed (no push server).';
+}
+function checkEarlyAlerts(rows){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  let seen={}; try{seen=JSON.parse(localStorage.getItem('earlyNotified')||'{}');}catch(e){}
+  const now=Date.now(); let sent=0;
+  for(const r of rows||[]){
+    if(!r.alertWorthy||sent>=3)continue;
+    const prev=seen[r.symbol];
+    if(prev&&now-prev.t<6*3600*1000&&r.earlyScore<(prev.score||0)+15)continue; // dedupe 6h unless score jumps
+    try{new Notification(`Early activity: ${r.symbol} dead coin waking up`,{
+      body:`15m volume ${r.spikeMultiple}× quiet average${r.whaleSize?' · whale-size volume':''} · price move so far ${r.change24h>=0?'+':''}${r.change24h.toFixed(2)}% in 24h · Early score ${r.earlyScore}/100. Analysis only, not financial advice.`,
+      icon:'icons/icon.svg',tag:'early-'+r.symbol});}catch(e){}
+    seen[r.symbol]={t:now,score:r.earlyScore}; sent++;
+  }
+  localStorage.setItem('earlyNotified',JSON.stringify(seen));
 }
 function checkRevivalAlerts(rows){
   if(!('Notification' in window)||Notification.permission!=='granted')return;
@@ -411,9 +516,9 @@ $('#notify-enable').onclick=async()=>{
   notifyStatus();
   if(Notification.permission==='granted')loadRevival(true);
 };
-setInterval(()=>{ // poll every 5 minutes while open; notify only on new threshold crossings
+setInterval(()=>{ // automatic detection every 10 minutes while open; notify when an early-activity coin is found
   if(document.visibilityState==='visible'||('Notification' in window&&Notification.permission==='granted'))loadRevival(true);
-},5*60*1000);
+},10*60*1000);
 
 // Installable PWA (Chrome): service worker + install prompt
 if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
@@ -422,6 +527,6 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredIns
 const installBtn=$('#install-app');
 if(installBtn)installBtn.onclick=async()=>{if(!deferredInstall)return;deferredInstall.prompt();try{await deferredInstall.userChoice;}catch(e){}deferredInstall=null;installBtn.hidden=true;};
 notifyStatus();
-if('Notification' in window&&Notification.permission==='granted'){setTimeout(()=>loadRevival(true),1500);} // permission already granted once: resume regular revival notifications without asking again
+setTimeout(()=>loadRevival(true),1500); // first automatic check on page load, then every 10 minutes; one-time permission already granted is remembered, never re-asked
 
 renderRecent();renderWatch();runAnalyze('BTC');

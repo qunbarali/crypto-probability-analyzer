@@ -44,6 +44,20 @@ and cannot alert when fully closed (no push server).
   closed 4h candle at least 0.25 ATR beyond the level; volume is flagged
   confirmed at ≥1.5× the 20-candle average, or low/unconfirmed below that.
   Near means within 0.8 ATR.
+- **Early Activity — dead coins waking up (automatic, every 10 minutes)** —
+  dead or quiet listed coins are checked automatically every 10 minutes
+  while the app/page is open (first check on page load) for FIRST activity,
+  before they reach the top gainers page: latest still-forming/just-closed
+  15m candle volume vs the coin's own quiet 15m average (median of ~20h of
+  prior candles), volume acceleration across consecutive 15m candles, and
+  whale-size single-candle notional. Each coin shows stage (Early = 24h move
+  under +10%, Waking = +10–15%, Gainer (late) = +15% or top-15 gainer),
+  15m spike multiple, quiet baseline, both USDT and coin volume, move so
+  far, a 0–100 early score and reasons. "Whale-size" is a volume proxy only
+  — public ticker/candle APIs do not identify wallets, so it is not verified
+  whale-wallet tracking. When an early coin crosses the alert threshold
+  (15m spike 3×+ with at least $15k peak-candle notional and early score
+  55+ or whale-size volume), a browser notification is sent (see below).
 - **Dead Coin Revival / Top Gainers** — scans Binance/Gate.io listed coins
   for dead or quiet coins (low prior ~30-day average daily volume, flat prior
   price) that suddenly get volume and price hype: 24h gain and gainer rank,
@@ -56,10 +70,13 @@ and cannot alert when fully closed (no push server).
 - **Browser notifications** — press **Enable browser alerts** in the
   Revival / Gainers tab and allow notifications **once** — the permission is
   remembered by the browser, you are not asked again on later visits, and
-  regular revival notifications resume automatically. While the app/page is open
-  or installed and running, it re-checks every 5 minutes and shows a
-  Chrome/browser notification when a revival coin crosses the alert
-  threshold (revival score 60+, or +15% in 24h with 3× volume), deduped so
+  regular notifications resume automatically. While the app/page is open
+  or installed and running, dead/quiet coin detection runs automatically
+  every 10 minutes (first check on page load) and shows a Chrome/browser
+  notification EARLY, as soon as a dead/quiet coin gets first
+  volume/activity or whale-size volume, before the gainers page — and also
+  when a revival coin crosses its threshold (revival score 60+, or +15% in
+  24h with 3× volume). Notifications are deduped so
   the same coin does not spam (6-hour cooldown unless its score jumps).
   Honest limit: there is no push server, so alerts cannot be sent when the
   app/page is fully closed.
@@ -93,7 +110,7 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
   (`tf` is one of `15m`, `1h`, `4h`, `1d`)
 - `GET /api/scan` — buying candidates / selling pressure lists
 - `GET /api/levels` — Level Watch groups: `justBroke`, `retesting`, `nearLevel`
-- `GET /api/revival` — Dead Coin Revival list + Top Gainers, with volume multiple, recent-high distance and revival score
+- `GET /api/revival` — Early Activity list (dead coins waking up, 15m spike/whale-size volume, early score) + Dead Coin Revival list + Top Gainers
 
 ## Data sources and honest limits
 
@@ -120,7 +137,7 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 server.js          Node http server + API (no dependencies)
 lib/indicators.js  EMA, RSI, MACD, ADX, Stochastic, VWAP, OBV, Ichimoku, ATR, S/R levels
 lib/analysis.js    Signal scoring, probability ladder, Level Watch classification
-lib/revival.js     Dead Coin Revival / Top Gainers detection and scoring
+lib/revival.js     Early Activity + Dead Coin Revival / Top Gainers detection and scoring
 public/            Vanilla JS frontend + PWA (manifest, service worker, icons)
 docs/              Static GitHub Pages version (browser-only, same features, PWA)
 ```

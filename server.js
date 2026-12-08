@@ -5,11 +5,11 @@
    falling back to Gate.io spot. See README for honest limits. */
 const http=require('http'),fs=require('fs'),path=require('path');
 const {analyzeCandles,levelState}=require('./lib/analysis');
-const {revivalCandidates,scoreRevival,revivalLists,REVIVAL_RULES}=require('./lib/revival');
+const {revivalCandidates,scoreRevival,revivalLists,REVIVAL_RULES,earlyCandidates,scoreEarly,earlyList,EARLY_RULES}=require('./lib/revival');
 const PORT=process.env.PORT||3000;
 const GATE='https://api.gateio.ws/api/v4';
 // Non-crypto contracts that can appear in perp listings: stocks, indices, commodities, private companies.
-const DENYLIST=new Set(['NVDA','NVDAB','TSLA','TSLAB','SPY','QQQ','COIN','MSTR','MSTRB','SOXL','SKHYNIX','OPENAI','WDC','AAPL','MSFT','AMZN','GOOGL','GOOG','META','AMD','INTC','NFLX','BABA','XAU','XAG','WTI','BRENT','USOIL','UKOIL','NATGAS','SPX','NDX','DJI','VIX','EUR','GBP','JPY','SOXS','CL','BZ','MU','EWY','SPCX','SKHY','SNDK','DRAM','ITA']);
+const DENYLIST=new Set(['NVDA','NVDAB','TSLA','TSLAB','SPY','QQQ','COIN','MSTR','MSTRB','SOXL','SKHYNIX','OPENAI','WDC','AAPL','MSFT','AMZN','GOOGL','GOOG','META','AMD','INTC','NFLX','BABA','XAU','XAG','WTI','BRENT','USOIL','UKOIL','NATGAS','SPX','NDX','DJI','VIX','EUR','GBP','JPY','SOXS','CL','BZ','MU','EWY','SPCX','SKHY','SNDK','DRAM','ITA','MRVL','HOOD','TQQQ','TQQQX','SQQQ','PLTR','AVGO','ORCL','SMCI']);
 const STABLES=new Set(['USDC','FDUSD','DAI','TUSD','USDP','PYUSD','USDD','FRAX','LUSD','GUSD','BUSD','USD1','USDE']);
 const isDenied=sym=>DENYLIST.has(sym)||STABLES.has(sym)||/(3L|3S|5L|5S)$/.test(sym);
 async function getJSON(url){const r=await fetch(url,{headers:{'User-Agent':'crypto-probability-analyzer'}});if(!r.ok)throw new Error(`${r.status} ${url}`);return r.json();}
@@ -88,14 +88,21 @@ async function levelWatch(){const pool=await scanPool(36);
     rules:'Strong level = tested at least twice. Break = closed 4h candle at least 0.25 ATR beyond the level. Volume confirmed = at least 1.5x the 20-candle average. Near = within 0.8 ATR.'};}
 
 async function revivalScan(){const coins=await allCoins();
-  const {pool,gainRank}=revivalCandidates(coins,48);
+  // Early first: 15m spike scan of quiet coins, before they become gainers.
+  const earlySel=earlyCandidates(coins);
+  const earlyRows=await mapLimit(earlySel.pool,8,async c=>{const d=await candles(c.symbol,'15m',120);
+    const r=scoreEarly(c,d.candles,earlySel.gainRank.get(c.symbol));
+    return r?{...r,source:d.source}:null;});
+  const early=earlyList(earlyRows);
+  const {pool,gainRank}=revivalCandidates(coins,40);
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'1d',200);
     const r=scoreRevival(c,d.candles,gainRank.get(c.symbol));
     return r?{...r,source:d.source}:null;});
   const {revival,topGainers}=revivalLists(rows,coins);
-  return{revival,topGainers,scanned:rows.length,candidates:pool.length,listed:coins.length,
-    rules:REVIVAL_RULES,
-    note:'Live scan of Binance spot (public data API, Gate.io spot fallback) plus Gate.io USDT perpetuals. Estimates only, not financial advice. Browser notifications work while the app/page is open or installed and running; there is no push server for fully-closed alerts.'};}
+  return{early,revival,topGainers,scanned:rows.length,earlyScanned:earlyRows.length,
+    candidates:pool.length,earlyCandidates:earlySel.pool.length,listed:coins.length,
+    rules:EARLY_RULES+' '+REVIVAL_RULES,earlyRules:EARLY_RULES,
+    note:'Live scan of Binance spot (public data API, Gate.io spot fallback) plus Gate.io USDT perpetuals. Early detection runs automatically every 10 minutes while the app/page is open (first check on page load). Estimates only, not financial advice. Browser notifications work while the app/page is open or installed and running; there is no push server for fully-closed alerts.'};}
 
 const MIME={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.webmanifest':'application/manifest+json','.json':'application/json','.svg':'image/svg+xml'};
 const server=http.createServer(async(req,res)=>{
@@ -108,7 +115,7 @@ const server=http.createServer(async(req,res)=>{
       return json(200,await analyze(sym,tf));}
     if(url.pathname==='/api/scan')return json(200,await cached('scan',120000,marketScan));
     if(url.pathname==='/api/levels')return json(200,await cached('levels',120000,levelWatch));
-    if(url.pathname==='/api/revival')return json(200,await cached('revival',180000,revivalScan));
+    if(url.pathname==='/api/revival')return json(200,await cached('revival',90000,revivalScan));
     if(url.pathname.startsWith('/api/'))return json(404,{error:'unknown endpoint'});
     const file=url.pathname==='/'?'index.html':url.pathname.slice(1);
     const full=path.join(__dirname,'public',path.normalize(file));

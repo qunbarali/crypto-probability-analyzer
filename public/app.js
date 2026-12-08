@@ -104,16 +104,30 @@ function revivalTable(title,rows,full){
   <td>${r.isNewRecentHigh?'<span class="pos"><b>New recent high</b></span>':r.distanceToRecentHighPct==null?'—':Math.abs(r.distanceToRecentHighPct).toFixed(1)+'% below recent high'}</td>
   ${full?`<td><span class="score ${r.revivalScore>=60?'hot':''}">${r.revivalScore}/100</span></td><td>${(r.reasons||[]).map(esc).join('<br>')}</td>`:''}</tr>`).join('')}</table>`;
 }
+function earlyTable(rows){
+  if(!rows||!rows.length)return `<h3>Early activity — dead coins waking up (0)</h3><p>None right now. Quiet coins are checked automatically every 10 minutes while this page/app is open.</p>`;
+  return `<h3>Early activity — dead coins waking up (${rows.length})</h3>
+  <p class="sub">First 15m volume/activity in dead or quiet coins, before the top gainers page. Whale-size = one 15m candle with whale-size notional vs the coin's quiet average (volume proxy only, not verified whale-wallet tracking).</p>
+  <table class="revival"><tr><th>Coin</th><th>Stage</th><th>Price</th><th>Move so far</th><th>15m volume spike</th><th>Volume (USDT / coin)</th><th>Early score</th><th>Reasons</th></tr>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}${r.whaleSize?'<br><span class="badge">WHALE-SIZE VOLUME</span>':''}</td>
+  <td><b>${esc(r.stage)}</b></td><td>${fmt(r.price)}</td>
+  <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':(r.change24h>=0?'+':'')+r.change24h.toFixed(2)+'%'} 24h<br><span class="sub">${r.move1hPct>=0?'+':''}${r.move1hPct}% last hour</span></td>
+  <td><b>${r.spikeMultiple}×</b> quiet 15m avg<br><span class="sub">peak candle ${money(r.peakCandleUsdt)} · was ~${money(r.quietBaseline15mUsdt)}/15m (~${money(r.priorDailyEstUsdt)}/day)</span></td>
+  <td>${money(r.usdtVolume)}<br><span class="sub">${r.coinVolume==null?'—':Number(r.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${r.symbol}</span></td>
+  <td><span class="score ${r.earlyScore>=55?'hot':''}">${r.earlyScore}/100</span></td>
+  <td>${(r.reasons||[]).map(esc).join('<br>')}</td></tr>`).join('')}</table>`;
+}
 function renderRevival(d){
-  $('#revival').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} candidate coins from ${d.listed} listed. ${esc(d.note||'')}</p>`+
+  $('#revival').innerHTML=`<p class="sub">${esc(d.rules)} Early-scanned ${d.earlyScanned??'—'} quiet coins and ${d.scanned} revival candidates from ${d.listed} listed. ${esc(d.note||'')}</p>`+
+    earlyTable(d.early)+
     revivalTable('Dead coin revival — quiet coins suddenly getting volume + hype',d.revival,true)+
     revivalTable('Top gainers (24h)',d.topGainers,false);
 }
 let revivalBusy=false;
 async function loadRevival(notify){
   if(revivalBusy)return; revivalBusy=true;
-  if(!notify)$('#revival').textContent='Scanning dead/quiet coins for sudden volume + hype…';
-  try{const d=await api('/api/revival'); renderRevival(d); checkRevivalAlerts(d.revival);}
+  if(!notify)$('#revival').textContent='Scanning dead/quiet coins for first 15m volume/activity…';
+  try{const d=await api('/api/revival'); renderRevival(d); checkEarlyAlerts(d.early); checkRevivalAlerts(d.revival);}
   catch(e){if(!notify)$('#revival').textContent='Error: '+e.message;}
   revivalBusy=false;
 }
@@ -132,10 +146,25 @@ function notifyStatus(){
     if(btn){btn.textContent='Browser alerts ON';btn.disabled=true;}}
   else if(btn){btn.textContent='Enable browser alerts';btn.disabled=false;}
   el.textContent=Notification.permission==='granted'
-    ?'Browser alerts are ON (permission granted once — you will not be asked again). You will be notified here in Chrome/your browser when a revival coin crosses the alert threshold (score 60+, or +15% with 3× volume), checked every 5 minutes while the app/page is open or installed and running. No alerts can be sent when it is fully closed (no push server).'
+    ?'Browser alerts are ON (permission granted once — you will not be asked again). You will be notified here in Chrome/your browser EARLY, as soon as a dead/quiet coin gets first volume/activity (15m spike 3×+ with whale-size or early score 55+, before the gainers page), checked automatically every 10 minutes while the app/page is open or installed and running. No alerts can be sent when it is fully closed (no push server).'
     :Notification.permission==='denied'
     ?'Browser alerts are blocked. Allow notifications for this site in Chrome site settings, then press Enable browser alerts again.'
-    :'Press Enable browser alerts to allow Chrome/browser notifications for revival coins. Alerts work while the app/page is open or installed and running; they cannot be sent when fully closed (no push server).';
+    :'Press Enable browser alerts to allow Chrome/browser notifications for early dead-coin activity and revival coins. Alerts work while the app/page is open or installed and running; they cannot be sent when fully closed (no push server).';
+}
+function checkEarlyAlerts(rows){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  let seen={}; try{seen=JSON.parse(localStorage.getItem('earlyNotified')||'{}');}catch(e){}
+  const now=Date.now(); let sent=0;
+  for(const r of rows||[]){
+    if(!r.alertWorthy||sent>=3)continue;
+    const prev=seen[r.symbol];
+    if(prev&&now-prev.t<6*3600*1000&&r.earlyScore<(prev.score||0)+15)continue; // dedupe 6h unless score jumps
+    try{new Notification(`Early activity: ${r.symbol} dead coin waking up`,{
+      body:`15m volume ${r.spikeMultiple}× quiet average${r.whaleSize?' · whale-size volume':''} · price move so far ${r.change24h>=0?'+':''}${r.change24h.toFixed(2)}% in 24h · Early score ${r.earlyScore}/100. Analysis only, not financial advice.`,
+      icon:'icons/icon.svg',tag:'early-'+r.symbol});}catch(e){}
+    seen[r.symbol]={t:now,score:r.earlyScore}; sent++;
+  }
+  localStorage.setItem('earlyNotified',JSON.stringify(seen));
 }
 function checkRevivalAlerts(rows){
   if(!('Notification' in window)||Notification.permission!=='granted')return;
@@ -158,9 +187,9 @@ $('#notify-enable').onclick=async()=>{
   notifyStatus();
   if(Notification.permission==='granted')loadRevival(true);
 };
-setInterval(()=>{ // poll every 5 minutes while open; notify only on new threshold crossings
+setInterval(()=>{ // automatic detection every 10 minutes while open; notify when an early-activity coin is found
   if(document.visibilityState==='visible'||('Notification' in window&&Notification.permission==='granted'))loadRevival(true);
-},5*60*1000);
+},10*60*1000);
 
 // Installable PWA (Chrome): service worker + install prompt
 if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
@@ -169,6 +198,6 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredIns
 const installBtn=$('#install-app');
 if(installBtn)installBtn.onclick=async()=>{if(!deferredInstall)return;deferredInstall.prompt();try{await deferredInstall.userChoice;}catch(e){}deferredInstall=null;installBtn.hidden=true;};
 notifyStatus();
-if('Notification' in window&&Notification.permission==='granted'){setTimeout(()=>loadRevival(true),1500);} // permission already granted once: resume regular revival notifications without asking again
+setTimeout(()=>loadRevival(true),1500); // first automatic check on page load, then every 10 minutes; one-time permission already granted is remembered, never re-asked
 
 renderRecent();renderWatch();analyze('BTC');

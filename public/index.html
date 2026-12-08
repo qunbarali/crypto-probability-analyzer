@@ -24,8 +24,8 @@ Analysis only, demo trading only, not financial advice.</p></header>
   <h2>Watchlist</h2><div id="watchlist"></div><div id="levels">Loading…</div></section>
 <section id="tab-scan" hidden><button id="scan-refresh">Refresh Market Scan</button><div id="scan">Loading…</div></section>
 <section id="tab-revival" hidden>
-  <h2>Dead Coin Revival / Top Gainers</h2>
-  <p class="sub">Coins listed on Binance / Gate.io that were dead or quiet — low volume, flat price — and suddenly get volume and price hype, plus the current top gainers. Recent high means the highest daily candle in the fetched history (up to 200 days); public APIs do not give a verified all-time high, so it is not labelled ATH.</p>
+  <h2>Early Activity / Dead Coin Revival / Top Gainers</h2>
+  <p class="sub"><b>Early activity first:</b> dead or quiet Binance / Gate.io coins are checked <b>automatically every 10 minutes</b> (first check on page load) for first 15m volume/activity or whale-size volume, before they reach the top gainers page, and a browser notification is sent when one is found (allow notifications once — permission is remembered). Whale-size is a volume proxy only, not verified whale-wallet tracking. Below that: dead coin revival and current top gainers. Recent high means the highest daily candle in the fetched history (up to 200 days); public APIs do not give a verified all-time high, so it is not labelled ATH.</p>
   <button id="revival-refresh">Refresh Revival scan</button>
   <button id="notify-enable">Enable browser alerts</button>
   <button id="install-app" hidden>Install app</button>
