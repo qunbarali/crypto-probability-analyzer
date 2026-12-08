@@ -181,6 +181,76 @@ async function levelWatchRaw(){const pool=await scanPool(36);
     rules:'Strong level = tested at least twice. Break = closed 4h candle at least 0.25 ATR beyond the level. Volume confirmed = at least 1.5x the 20-candle average. Near = within 0.8 ATR.'};}
 const levelWatch=()=>cached('levels',120000,levelWatchRaw);
 
+// ---- Dead Coin Revival / Top Gainers (same logic as lib/revival.js) ----
+const _clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const _median=a=>{if(!a.length)return 0;const s=[...a].sort((x,y)=>x-y);return s[Math.floor(s.length/2)];};
+function revivalCandidates(coins,n=48){
+  const liquid=coins.filter(c=>c.price>0&&(c.usdtVolume||0)>=50000&&c.change24h!=null);
+  const byGain=[...liquid].sort((a,b)=>b.change24h-a.change24h);
+  const gainRank=new Map(byGain.map((c,i)=>[c.symbol,i+1]));
+  return{pool:byGain.filter(c=>c.change24h>=3).slice(0,n),gainRank};
+}
+function scoreRevival(coin,candles,gainRank){
+  if(!candles||candles.length<35)return null;
+  const qv=candles.map(c=>c.quoteVolume||c.volume*c.c);
+  const prior=qv.slice(-32,-2);
+  const priorAvgDailyVolume=avg(prior),priorMedianDailyVolume=_median(prior);
+  const base=Math.max(priorMedianDailyVolume,priorAvgDailyVolume*0.5,1);
+  const volumeMultiple=(coin.usdtVolume||0)/base;
+  const closes=candles.map(c=>c.c);
+  const flatBase=closes[closes.length-32]||closes[0];
+  const prior30dChangePct=flatBase?(closes[closes.length-3]/flatBase-1)*100:0;
+  const priorRange=candles.slice(-32,-2);
+  const priorHigh=Math.max(...priorRange.map(c=>c.h)),priorLow=Math.min(...priorRange.map(c=>c.l));
+  const priorRangePct=priorLow?(priorHigh/priorLow-1)*100:0;
+  const recentHigh=Math.max(...candles.map(c=>c.h));
+  const highBeforeToday=Math.max(...candles.slice(0,-1).map(c=>c.h));
+  const price=coin.price;
+  const distanceToRecentHighPct=recentHigh?(price/recentHigh-1)*100:0;
+  const isNewRecentHigh=price>=highBeforeToday*0.999;
+  const nearRecentHigh=distanceToRecentHighPct>=-5;
+  const wasQuiet=priorAvgDailyVolume<1000000;
+  const wasFlat=Math.abs(prior30dChangePct)<25&&priorRangePct<60;
+  const volScore=_clamp(Math.log2(Math.max(volumeMultiple,1))/4,0,1)*35;
+  const gainScore=_clamp((coin.change24h||0)/40,0,1)*25;
+  const quietScore=(wasQuiet?_clamp(1-Math.log10(Math.max(priorAvgDailyVolume,1000)/1000)/3,0.25,1):0.1)*15;
+  const flatScore=(wasFlat?_clamp(1-Math.abs(prior30dChangePct)/50,0.3,1):0.15)*10;
+  const highScore=(isNewRecentHigh?1:nearRecentHigh?0.75:_clamp(1+distanceToRecentHighPct/50,0,0.6))*15;
+  const revivalScore=Math.round(volScore+gainScore+quietScore+flatScore+highScore);
+  const reasons=[];
+  if(volumeMultiple>=2)reasons.push(`Volume ${volumeMultiple.toFixed(1)}x its prior ~30-day daily average`);
+  if(coin.change24h>=5)reasons.push(`Up ${coin.change24h.toFixed(1)}% in 24h (gainer rank #${gainRank||'—'})`);
+  if(wasQuiet)reasons.push(`Was quiet before: ~$${Math.round(priorAvgDailyVolume).toLocaleString()} average daily volume`);
+  if(wasFlat)reasons.push(`Was flat before: ${prior30dChangePct>=0?'+':''}${prior30dChangePct.toFixed(1)}% in the prior ~30 days`);
+  if(isNewRecentHigh)reasons.push(`At/above its recent high (${candles.length}-day candle history — not a verified all-time high)`);
+  else if(nearRecentHigh)reasons.push(`Near its recent high (${Math.abs(distanceToRecentHighPct).toFixed(1)}% below, ${candles.length}-day history)`);
+  return{symbol:coin.symbol,price,change24h:coin.change24h,gainRank:gainRank||null,
+    usdtVolume:coin.usdtVolume,coinVolume:coin.coinVolume,funding:coin.funding??null,perp:!!coin.perp,spot:!!coin.spot,
+    volumeMultiple:+volumeMultiple.toFixed(2),priorAvgDailyVolume:Math.round(priorAvgDailyVolume),
+    prior30dChangePct:+prior30dChangePct.toFixed(2),recentHigh,
+    distanceToRecentHighPct:+distanceToRecentHighPct.toFixed(2),isNewRecentHigh,nearRecentHigh,wasQuiet,wasFlat,
+    revivalScore,reasons,alertWorthy:revivalScore>=60||((coin.change24h||0)>=15&&volumeMultiple>=3)};
+}
+async function revivalScanRaw(){const coins=await allCoins();
+  const {pool,gainRank}=revivalCandidates(coins,48);
+  const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'1d',200);
+    const r=scoreRevival(c,d.candles,gainRank.get(c.symbol));
+    return r?{...r,source:d.source}:null;});
+  const scored=rows.filter(Boolean).sort((a,b)=>b.revivalScore-a.revivalScore);
+  const revival=scored.filter(r=>r.volumeMultiple>=1.8&&(r.change24h||0)>=5&&r.revivalScore>=35).slice(0,25);
+  const liquid=coins.filter(c=>c.price>0&&(c.usdtVolume||0)>=50000&&c.change24h!=null).sort((a,b)=>b.change24h-a.change24h);
+  const bySymbol=new Map(scored.map(r=>[r.symbol,r]));
+  const topGainers=liquid.slice(0,15).map((c,i)=>{const r=bySymbol.get(c.symbol);
+    return{symbol:c.symbol,price:c.price,change24h:c.change24h,gainRank:i+1,usdtVolume:c.usdtVolume,
+      coinVolume:c.coinVolume,perp:!!c.perp,spot:!!c.spot,volumeMultiple:r?r.volumeMultiple:null,
+      revivalScore:r?r.revivalScore:null,distanceToRecentHighPct:r?r.distanceToRecentHighPct:null,
+      isNewRecentHigh:r?r.isNewRecentHigh:null};});
+  return{revival,topGainers,scanned:rows.length,candidates:pool.length,listed:coins.length,
+    rules:'Dead Coin Revival: coins that were quiet/flat before (low prior ~30-day average daily volume, small prior price move) and suddenly get volume + price hype. Volume multiple = 24h USDT volume vs prior ~30-day daily average (median-based). Recent high = highest daily candle in the fetched history (up to 200 days) — public candle APIs do not give a verified all-time high, so it is not labelled ATH. Revival score 0-100 blends volume surge, 24h gain, prior quietness, prior flatness and closeness to the recent high.',
+    note:'Live scan in your browser: Binance spot via public data API (Gate.io spot fallback) plus Gate.io USDT perpetuals. Estimates only, not financial advice.'};}
+const revivalScan=()=>cached('revival',180000,revivalScanRaw);
+
+
 // ---- UI ----
 const $=s=>document.querySelector(s);
 const fmt=(n,d=5)=>n==null?'—':Number(n).toPrecision(d);
@@ -191,8 +261,8 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 // Tabs
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));
-  ['analyzer','levels','scan','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
-  if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='coins')loadCoins();});
+  ['analyzer','levels','scan','revival','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
+  if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
 // Analyzer
 let recent=JSON.parse(localStorage.getItem('recent')||'["BTC"]');
@@ -275,5 +345,83 @@ function renderCoins(){const q=$('#coin-search').value.toUpperCase();
   <td>${c.coinVolume==null?'—':Number(c.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})}</td>
   <td>${c.perp?'<span class="badge">PERP</span>':''} ${c.spot?'<span class="badge">SPOT</span>':''}</td></tr>`).join('')}</table>`;}
 $('#coin-search').oninput=renderCoins;
+
+// Dead Coin Revival / Top Gainers + browser notifications + PWA install
+function revivalTable(title,rows,full){
+  if(!rows.length)return `<h3>${title} (0)</h3><p>None right now.</p>`;
+  return `<h3>${title} (${rows.length})</h3><table class="revival"><tr><th>Coin</th><th>Price</th><th>24h</th><th>Volume (USDT / coin)</th><th>Volume surge</th><th>Recent high</th>${full?'<th>Revival score</th><th>Reasons</th>':''}</tr>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}<br><span class="sub">gainer #${r.gainRank??'—'}</span></td>
+  <td>${fmt(r.price)}</td><td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':'+'+r.change24h.toFixed(2)+'%'}</td>
+  <td>${money(r.usdtVolume)}<br><span class="sub">${r.coinVolume==null?'—':Number(r.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${r.symbol}</span></td>
+  <td>${r.volumeMultiple==null?'—':'<b>'+r.volumeMultiple+'×</b> prior avg'}${full&&r.priorAvgDailyVolume!=null?`<br><span class="sub">was ~${money(r.priorAvgDailyVolume)}/day</span>`:''}</td>
+  <td>${r.isNewRecentHigh?'<span class="pos"><b>New recent high</b></span>':r.distanceToRecentHighPct==null?'—':Math.abs(r.distanceToRecentHighPct).toFixed(1)+'% below recent high'}</td>
+  ${full?`<td><span class="score ${r.revivalScore>=60?'hot':''}">${r.revivalScore}/100</span></td><td>${(r.reasons||[]).map(esc).join('<br>')}</td>`:''}</tr>`).join('')}</table>`;
+}
+function renderRevival(d){
+  $('#revival').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} candidate coins from ${d.listed} listed. ${esc(d.note||'')}</p>`+
+    revivalTable('Dead coin revival — quiet coins suddenly getting volume + hype',d.revival,true)+
+    revivalTable('Top gainers (24h)',d.topGainers,false);
+}
+let revivalBusy=false;
+async function loadRevival(notify){
+  if(revivalBusy)return; revivalBusy=true;
+  if(!notify)$('#revival').textContent='Scanning dead/quiet coins for sudden volume + hype…';
+  try{const d=await revivalScan(); renderRevival(d); checkRevivalAlerts(d.revival);}
+  catch(e){if(!notify)$('#revival').textContent='Error: '+e.message;}
+  revivalBusy=false;
+}
+$('#revival-refresh').onclick=()=>loadRevival(false);
+
+// Browser notifications (Web Notifications API). Honest limit: these fire
+// while the page/app is open or installed and running. A static site has no
+// push server, so fully-closed alerts are not possible from this tool alone.
+function notifyStatus(){
+  const el=$('#notify-status'); if(!el)return;
+  const btn=$('#notify-enable');
+  if(!('Notification' in window)){el.textContent='Browser notifications are not supported in this browser.';if(btn)btn.disabled=true;return;}
+  // One-time permission: once granted it is remembered by the browser (and
+  // mirrored in localStorage) — we never ask again on later visits/alerts.
+  if(Notification.permission==='granted'){try{localStorage.setItem('notifyEnabled','1');}catch(e){}
+    if(btn){btn.textContent='Browser alerts ON';btn.disabled=true;}}
+  else if(btn){btn.textContent='Enable browser alerts';btn.disabled=false;}
+  el.textContent=Notification.permission==='granted'
+    ?'Browser alerts are ON (permission granted once — you will not be asked again). You will be notified here in Chrome/your browser when a revival coin crosses the alert threshold (score 60+, or +15% with 3× volume), checked every 5 minutes while the app/page is open or installed and running. No alerts can be sent when it is fully closed (no push server).'
+    :Notification.permission==='denied'
+    ?'Browser alerts are blocked. Allow notifications for this site in Chrome site settings, then press Enable browser alerts again.'
+    :'Press Enable browser alerts to allow Chrome/browser notifications for revival coins. Alerts work while the app/page is open or installed and running; they cannot be sent when fully closed (no push server).';
+}
+function checkRevivalAlerts(rows){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  let seen={}; try{seen=JSON.parse(localStorage.getItem('revivalNotified')||'{}');}catch(e){}
+  const now=Date.now(); let sent=0;
+  for(const r of rows||[]){
+    if(!r.alertWorthy||sent>=3)continue;
+    const prev=seen[r.symbol];
+    if(prev&&now-prev.t<6*3600*1000&&r.revivalScore<(prev.score||0)+15)continue; // dedupe 6h unless score jumps
+    try{new Notification(`Revival alert: ${r.symbol} +${r.change24h.toFixed(1)}% in 24h`,{
+      body:`Volume ${r.volumeMultiple}× prior average · Revival score ${r.revivalScore}/100${r.isNewRecentHigh?' · New recent high':''}. Analysis only, not financial advice.`,
+      icon:'icons/icon.svg',tag:'revival-'+r.symbol});}catch(e){}
+    seen[r.symbol]={t:now,score:r.revivalScore}; sent++;
+  }
+  localStorage.setItem('revivalNotified',JSON.stringify(seen));
+}
+$('#notify-enable').onclick=async()=>{
+  if(!('Notification' in window)){notifyStatus();return;}
+  if(Notification.permission!=='granted'){try{await Notification.requestPermission();}catch(e){}}
+  notifyStatus();
+  if(Notification.permission==='granted')loadRevival(true);
+};
+setInterval(()=>{ // poll every 5 minutes while open; notify only on new threshold crossings
+  if(document.visibilityState==='visible'||('Notification' in window&&Notification.permission==='granted'))loadRevival(true);
+},5*60*1000);
+
+// Installable PWA (Chrome): service worker + install prompt
+if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
+let deferredInstall=null;
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e;const b=$('#install-app');if(b)b.hidden=false;});
+const installBtn=$('#install-app');
+if(installBtn)installBtn.onclick=async()=>{if(!deferredInstall)return;deferredInstall.prompt();try{await deferredInstall.userChoice;}catch(e){}deferredInstall=null;installBtn.hidden=true;};
+notifyStatus();
+if('Notification' in window&&Notification.permission==='granted'){setTimeout(()=>loadRevival(true),1500);} // permission already granted once: resume regular revival notifications without asking again
 
 renderRecent();renderWatch();runAnalyze('BTC');

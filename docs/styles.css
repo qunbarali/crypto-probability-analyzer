@@ -10,3 +10,4 @@ table{width:100%;border-collapse:collapse;margin:10px 0}th,td{border-bottom:1px 
 .chip{display:inline-block;border:1px solid #bbb;border-radius:999px;padding:2px 10px;margin:2px;cursor:pointer;background:#fff}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.grid{grid-template-columns:1fr}}
 .badge{font-size:.75em;border:1px solid #999;border-radius:4px;padding:0 4px}
+.score{font-weight:700}.score.hot{color:#d97706}table.revival td{white-space:normal}

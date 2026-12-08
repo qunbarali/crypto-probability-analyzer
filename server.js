@@ -5,6 +5,7 @@
    falling back to Gate.io spot. See README for honest limits. */
 const http=require('http'),fs=require('fs'),path=require('path');
 const {analyzeCandles,levelState}=require('./lib/analysis');
+const {revivalCandidates,scoreRevival,revivalLists,REVIVAL_RULES}=require('./lib/revival');
 const PORT=process.env.PORT||3000;
 const GATE='https://api.gateio.ws/api/v4';
 // Non-crypto contracts that can appear in perp listings: stocks, indices, commodities, private companies.
@@ -21,7 +22,7 @@ async function perpTickers(){return cached('perp',60000,async()=>{
     out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,usdtVolume:+r.volume_24h_quote,coinVolume:+r.volume_24h_base,funding:+r.funding_rate,perp:true};}
   return out;});}
 async function spotTickers(){return cached('spot',60000,async()=>{
-  try{const rows=await getJSON('https://api.binance.com/api/v3/ticker/24hr');const out={};
+  try{const rows=await getJSON('https://data-api.binance.vision/api/v3/ticker/24hr');const out={};
     for(const r of rows){if(!r.symbol.endsWith('USDT'))continue;const sym=r.symbol.slice(0,-4);if(isDenied(sym))continue;
       out[sym]={symbol:sym,price:+r.lastPrice,change24h:+r.priceChangePercent,usdtVolume:+r.quoteVolume,coinVolume:+r.volume,spot:true,spotSource:'Binance'};}
     if(Object.keys(out).length>50)return out;throw new Error('empty');
@@ -86,7 +87,17 @@ async function levelWatch(){const pool=await scanPool(36);
   return{...groups,scanned:pool.length,
     rules:'Strong level = tested at least twice. Break = closed 4h candle at least 0.25 ATR beyond the level. Volume confirmed = at least 1.5x the 20-candle average. Near = within 0.8 ATR.'};}
 
-const MIME={'.html':'text/html','.js':'text/javascript','.css':'text/css'};
+async function revivalScan(){const coins=await allCoins();
+  const {pool,gainRank}=revivalCandidates(coins,48);
+  const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'1d',200);
+    const r=scoreRevival(c,d.candles,gainRank.get(c.symbol));
+    return r?{...r,source:d.source}:null;});
+  const {revival,topGainers}=revivalLists(rows,coins);
+  return{revival,topGainers,scanned:rows.length,candidates:pool.length,listed:coins.length,
+    rules:REVIVAL_RULES,
+    note:'Live scan of Binance spot (public data API, Gate.io spot fallback) plus Gate.io USDT perpetuals. Estimates only, not financial advice. Browser notifications work while the app/page is open or installed and running; there is no push server for fully-closed alerts.'};}
+
+const MIME={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.webmanifest':'application/manifest+json','.json':'application/json','.svg':'image/svg+xml'};
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   const json=(code,obj)=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(obj));};
@@ -97,11 +108,12 @@ const server=http.createServer(async(req,res)=>{
       return json(200,await analyze(sym,tf));}
     if(url.pathname==='/api/scan')return json(200,await cached('scan',120000,marketScan));
     if(url.pathname==='/api/levels')return json(200,await cached('levels',120000,levelWatch));
+    if(url.pathname==='/api/revival')return json(200,await cached('revival',180000,revivalScan));
     if(url.pathname.startsWith('/api/'))return json(404,{error:'unknown endpoint'});
     const file=url.pathname==='/'?'index.html':url.pathname.slice(1);
     const full=path.join(__dirname,'public',path.normalize(file));
     if(!full.startsWith(path.join(__dirname,'public'))||!fs.existsSync(full)){res.writeHead(404);return res.end('Not found');}
-    res.writeHead(200,{'Content-Type':MIME[path.extname(full)]||'text/plain'});res.end(fs.readFileSync(full));
+    res.writeHead(200,{'Content-Type':MIME[path.extname(full)]||'text/plain',...(file==='sw.js'?{'Cache-Control':'no-cache','Service-Worker-Allowed':'/'}:{})});res.end(fs.readFileSync(full));
   }catch(e){json(500,{error:String(e.message||e)});}
 });
 if(require.main===module)server.listen(PORT,()=>console.log(`Crypto Probability Analyzer: http://localhost:${PORT}`));

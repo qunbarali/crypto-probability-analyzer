@@ -8,8 +8,8 @@ async function api(path){const r=await fetch(path);const j=await r.json();if(!r.
 // Tabs
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));
-  ['analyzer','levels','scan','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
-  if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='coins')loadCoins();});
+  ['analyzer','levels','scan','revival','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
+  if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
 // Analyzer
 let recent=JSON.parse(localStorage.getItem('recent')||'["BTC"]');
@@ -36,6 +36,7 @@ async function analyze(sym){
     <p class="sub">${esc(d.disclaimer)}</p>`;
   }catch(e){$('#result').textContent='Error: '+e.message;}
 }
+const _analyzeCoin=analyze;window.analyze=sym=>{document.querySelector('[data-tab=analyzer]').click();_analyzeCoin(sym);};
 $('#analyze-form').onsubmit=e=>{e.preventDefault();analyze();};
 
 // Watchlist + breakout alerts feed (saved in your browser)
@@ -91,5 +92,83 @@ function renderCoins(){const q=$('#coin-search').value.toUpperCase();
   <td>${c.coinVolume==null?'—':Number(c.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})}</td>
   <td>${c.perp?'<span class="badge">PERP</span>':''} ${c.spot?'<span class="badge">SPOT</span>':''}</td></tr>`).join('')}</table>`;}
 $('#coin-search').oninput=renderCoins;
+
+// Dead Coin Revival / Top Gainers + browser notifications + PWA install
+function revivalTable(title,rows,full){
+  if(!rows.length)return `<h3>${title} (0)</h3><p>None right now.</p>`;
+  return `<h3>${title} (${rows.length})</h3><table class="revival"><tr><th>Coin</th><th>Price</th><th>24h</th><th>Volume (USDT / coin)</th><th>Volume surge</th><th>Recent high</th>${full?'<th>Revival score</th><th>Reasons</th>':''}</tr>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${r.symbol}');return false">${r.symbol}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}<br><span class="sub">gainer #${r.gainRank??'—'}</span></td>
+  <td>${fmt(r.price)}</td><td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':'+'+r.change24h.toFixed(2)+'%'}</td>
+  <td>${money(r.usdtVolume)}<br><span class="sub">${r.coinVolume==null?'—':Number(r.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${r.symbol}</span></td>
+  <td>${r.volumeMultiple==null?'—':'<b>'+r.volumeMultiple+'×</b> prior avg'}${full&&r.priorAvgDailyVolume!=null?`<br><span class="sub">was ~${money(r.priorAvgDailyVolume)}/day</span>`:''}</td>
+  <td>${r.isNewRecentHigh?'<span class="pos"><b>New recent high</b></span>':r.distanceToRecentHighPct==null?'—':Math.abs(r.distanceToRecentHighPct).toFixed(1)+'% below recent high'}</td>
+  ${full?`<td><span class="score ${r.revivalScore>=60?'hot':''}">${r.revivalScore}/100</span></td><td>${(r.reasons||[]).map(esc).join('<br>')}</td>`:''}</tr>`).join('')}</table>`;
+}
+function renderRevival(d){
+  $('#revival').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} candidate coins from ${d.listed} listed. ${esc(d.note||'')}</p>`+
+    revivalTable('Dead coin revival — quiet coins suddenly getting volume + hype',d.revival,true)+
+    revivalTable('Top gainers (24h)',d.topGainers,false);
+}
+let revivalBusy=false;
+async function loadRevival(notify){
+  if(revivalBusy)return; revivalBusy=true;
+  if(!notify)$('#revival').textContent='Scanning dead/quiet coins for sudden volume + hype…';
+  try{const d=await api('/api/revival'); renderRevival(d); checkRevivalAlerts(d.revival);}
+  catch(e){if(!notify)$('#revival').textContent='Error: '+e.message;}
+  revivalBusy=false;
+}
+$('#revival-refresh').onclick=()=>loadRevival(false);
+
+// Browser notifications (Web Notifications API). Honest limit: these fire
+// while the page/app is open or installed and running. A static site has no
+// push server, so fully-closed alerts are not possible from this tool alone.
+function notifyStatus(){
+  const el=$('#notify-status'); if(!el)return;
+  const btn=$('#notify-enable');
+  if(!('Notification' in window)){el.textContent='Browser notifications are not supported in this browser.';if(btn)btn.disabled=true;return;}
+  // One-time permission: once granted it is remembered by the browser (and
+  // mirrored in localStorage) — we never ask again on later visits/alerts.
+  if(Notification.permission==='granted'){try{localStorage.setItem('notifyEnabled','1');}catch(e){}
+    if(btn){btn.textContent='Browser alerts ON';btn.disabled=true;}}
+  else if(btn){btn.textContent='Enable browser alerts';btn.disabled=false;}
+  el.textContent=Notification.permission==='granted'
+    ?'Browser alerts are ON (permission granted once — you will not be asked again). You will be notified here in Chrome/your browser when a revival coin crosses the alert threshold (score 60+, or +15% with 3× volume), checked every 5 minutes while the app/page is open or installed and running. No alerts can be sent when it is fully closed (no push server).'
+    :Notification.permission==='denied'
+    ?'Browser alerts are blocked. Allow notifications for this site in Chrome site settings, then press Enable browser alerts again.'
+    :'Press Enable browser alerts to allow Chrome/browser notifications for revival coins. Alerts work while the app/page is open or installed and running; they cannot be sent when fully closed (no push server).';
+}
+function checkRevivalAlerts(rows){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  let seen={}; try{seen=JSON.parse(localStorage.getItem('revivalNotified')||'{}');}catch(e){}
+  const now=Date.now(); let sent=0;
+  for(const r of rows||[]){
+    if(!r.alertWorthy||sent>=3)continue;
+    const prev=seen[r.symbol];
+    if(prev&&now-prev.t<6*3600*1000&&r.revivalScore<(prev.score||0)+15)continue; // dedupe 6h unless score jumps
+    try{new Notification(`Revival alert: ${r.symbol} +${r.change24h.toFixed(1)}% in 24h`,{
+      body:`Volume ${r.volumeMultiple}× prior average · Revival score ${r.revivalScore}/100${r.isNewRecentHigh?' · New recent high':''}. Analysis only, not financial advice.`,
+      icon:'icons/icon.svg',tag:'revival-'+r.symbol});}catch(e){}
+    seen[r.symbol]={t:now,score:r.revivalScore}; sent++;
+  }
+  localStorage.setItem('revivalNotified',JSON.stringify(seen));
+}
+$('#notify-enable').onclick=async()=>{
+  if(!('Notification' in window)){notifyStatus();return;}
+  if(Notification.permission!=='granted'){try{await Notification.requestPermission();}catch(e){}}
+  notifyStatus();
+  if(Notification.permission==='granted')loadRevival(true);
+};
+setInterval(()=>{ // poll every 5 minutes while open; notify only on new threshold crossings
+  if(document.visibilityState==='visible'||('Notification' in window&&Notification.permission==='granted'))loadRevival(true);
+},5*60*1000);
+
+// Installable PWA (Chrome): service worker + install prompt
+if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
+let deferredInstall=null;
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e;const b=$('#install-app');if(b)b.hidden=false;});
+const installBtn=$('#install-app');
+if(installBtn)installBtn.onclick=async()=>{if(!deferredInstall)return;deferredInstall.prompt();try{await deferredInstall.userChoice;}catch(e){}deferredInstall=null;installBtn.hidden=true;};
+notifyStatus();
+if('Notification' in window&&Notification.permission==='granted'){setTimeout(()=>loadRevival(true),1500);} // permission already granted once: resume regular revival notifications without asking again
 
 renderRecent();renderWatch();analyze('BTC');

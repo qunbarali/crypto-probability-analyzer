@@ -15,10 +15,11 @@ The `docs/` folder is a static GitHub Pages version that runs entirely in
 your browser: it fetches live public market data directly (Gate.io USDT
 perpetuals + funding, Binance spot via its public data API, both with CORS
 enabled) and does all analysis client-side. No server, no sign-up, no API
-key. It has the same Analyzer, Level Watch, Market Scan and All Coins tabs;
+key. It has the same Analyzer, Level Watch, Market Scan, Revival / Gainers and All Coins tabs;
 watchlist and breakout alerts are saved in your browser (localStorage).
-Like the Node version, it sends no email/phone notifications and does not
-scan in the background while the page is closed.
+Browser notifications (see below) work while the page/app is open or
+installed and running; like the Node version, it sends no email notifications
+and cannot alert when fully closed (no push server).
 
 ## Features
 
@@ -43,10 +44,34 @@ scan in the background while the page is closed.
   closed 4h candle at least 0.25 ATR beyond the level; volume is flagged
   confirmed at ≥1.5× the 20-candle average, or low/unconfirmed below that.
   Near means within 0.8 ATR.
+- **Dead Coin Revival / Top Gainers** — scans Binance/Gate.io listed coins
+  for dead or quiet coins (low prior ~30-day average daily volume, flat prior
+  price) that suddenly get volume and price hype: 24h gain and gainer rank,
+  volume multiple vs the prior ~30-day daily average, both USDT and coin
+  volume, distance to the recent high, and a 0–100 revival score with
+  reasons. A separate Top Gainers list shows the current 24h gainers.
+  "Recent high" is the highest daily candle in the fetched history (up to
+  200 days) — public candle APIs do not provide a verified all-time high, so
+  it is honestly not labelled ATH.
+- **Browser notifications** — press **Enable browser alerts** in the
+  Revival / Gainers tab and allow notifications **once** — the permission is
+  remembered by the browser, you are not asked again on later visits, and
+  regular revival notifications resume automatically. While the app/page is open
+  or installed and running, it re-checks every 5 minutes and shows a
+  Chrome/browser notification when a revival coin crosses the alert
+  threshold (revival score 60+, or +15% in 24h with 3× volume), deduped so
+  the same coin does not spam (6-hour cooldown unless its score jumps).
+  Honest limit: there is no push server, so alerts cannot be sent when the
+  app/page is fully closed.
+- **Installable app (PWA)** — both versions are Chrome-installable
+  (manifest + service worker + icons). In Chrome, open the site, then use the
+  install icon in the address bar, or menu → **Install app** / **Add to Home
+  screen** on Android. The installed app opens standalone, caches the app
+  shell for offline opening, and still fetches live market data fresh.
 - **Breakout alerts + watchlist** — add coins to your watchlist; new
   confirmed breaks found by Level Watch are saved to an alerts feed in your
-  browser (localStorage). This standalone version does not send email or
-  phone notifications and does not scan in the background while closed.
+  browser (localStorage). This standalone version does not send email
+  notifications and does not scan in the background while closed.
 
 ## Run it
 
@@ -68,6 +93,7 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
   (`tf` is one of `15m`, `1h`, `4h`, `1d`)
 - `GET /api/scan` — buying candidates / selling pressure lists
 - `GET /api/levels` — Level Watch groups: `justBroke`, `retesting`, `nearLevel`
+- `GET /api/revival` — Dead Coin Revival list + Top Gainers, with volume multiple, recent-high distance and revival score
 
 ## Data sources and honest limits
 
@@ -75,7 +101,8 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
   the Binance perpetual universe. Binance's own futures API is geo-blocked in
   some regions (it returns HTTP 451), so Gate.io is used and labelled as
   such in the UI. Prices can differ slightly from Binance.
-- **Spot** comes from Binance's public API when reachable, with Gate.io spot
+- **Spot** comes from Binance's public data API (data-api.binance.vision)
+  when reachable, with Gate.io spot
   as an automatic fallback; the All Coins note says which source was used.
 - **Non-crypto filter:** perp listings can include stock, index and
   commodity contracts (NVDA, TSLA, SPY, OPENAI, WDC, …). These are removed
@@ -93,8 +120,9 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 server.js          Node http server + API (no dependencies)
 lib/indicators.js  EMA, RSI, MACD, ADX, Stochastic, VWAP, OBV, Ichimoku, ATR, S/R levels
 lib/analysis.js    Signal scoring, probability ladder, Level Watch classification
-public/            Vanilla JS frontend (Analyzer, Level Watch, Market Scan, All Coins)
-docs/              Static GitHub Pages version (browser-only, same features)
+lib/revival.js     Dead Coin Revival / Top Gainers detection and scoring
+public/            Vanilla JS frontend + PWA (manifest, service worker, icons)
+docs/              Static GitHub Pages version (browser-only, same features, PWA)
 ```
 
 ## License

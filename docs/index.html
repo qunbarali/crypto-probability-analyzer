@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Crypto Probability Analyzer</title><link rel="stylesheet" href="styles.css"></head>
+<title>Crypto Probability Analyzer</title><meta name="theme-color" content="#0b1220"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon.svg"><link rel="apple-touch-icon" href="icons/icon.svg"><link rel="stylesheet" href="styles.css"></head>
 <body>
 <header><h1>Crypto Probability Analyzer</h1>
 <p class="sub">Bullish / bearish probability, price-level ladder, market scan and level watch — live public data, no API key.
@@ -9,6 +9,7 @@ Analysis only, demo trading only, not financial advice. This is the free static 
 <button data-tab="analyzer" class="active">Analyzer</button>
 <button data-tab="levels">Level Watch</button>
 <button data-tab="scan">Market Scan</button>
+<button data-tab="revival">Revival / Gainers</button>
 <button data-tab="coins">All Coins</button>
 </nav>
 <main>
@@ -22,9 +23,18 @@ Analysis only, demo trading only, not financial advice. This is the free static 
   <h2>Breakout alerts</h2><div id="alerts"></div>
   <h2>Watchlist</h2><div id="watchlist"></div><div id="levels">Loading…</div></section>
 <section id="tab-scan" hidden><button id="scan-refresh">Refresh Market Scan</button><div id="scan">Loading…</div></section>
+<section id="tab-revival" hidden>
+  <h2>Dead Coin Revival / Top Gainers</h2>
+  <p class="sub">Coins listed on Binance / Gate.io that were dead or quiet — low volume, flat price — and suddenly get volume and price hype, plus the current top gainers. Recent high means the highest daily candle in the fetched history (up to 200 days); public APIs do not give a verified all-time high, so it is not labelled ATH.</p>
+  <button id="revival-refresh">Refresh Revival scan</button>
+  <button id="notify-enable">Enable browser alerts</button>
+  <button id="install-app" hidden>Install app</button>
+  <p id="notify-status" class="sub"></p>
+  <div id="revival">Loading…</div>
+</section>
 <section id="tab-coins" hidden><input id="coin-search" placeholder="Search coins…"><p id="coins-note" class="sub"></p><div id="coins">Loading…</div></section>
 </main>
 <footer>Data fetched live in your browser: USDT perpetuals and funding via Gate.io public API (mirrors the Binance perp universe; Binance futures API is geo-blocked in some regions),
-spot via Binance public data API (data-api.binance.vision) with Gate.io spot fallback. No email alerts and no background scanning while this page is closed — watchlist and alerts are saved in your browser only. Stock/index/commodity contracts are filtered by a denylist — a few can still slip through,
+spot via Binance public data API (data-api.binance.vision) with Gate.io spot fallback. Browser notifications work while this page/app is open or installed and running; a static GitHub Pages site has no push server, so it cannot send alerts when fully closed. Watchlist and alerts are saved in your browser only. Stock/index/commodity contracts are filtered by a denylist — a few can still slip through,
 so check a symbol is a real crypto token before using it. Probabilities are indicator-based estimates, never a guarantee.</footer>
 <script src="app.js"></script></body></html>
