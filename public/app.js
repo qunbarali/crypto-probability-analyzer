@@ -10,7 +10,7 @@ async function api(path){const r=await fetch(path);const j=await r.json();if(!r.
 // Tabs
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));
-  ['analyzer','levels','scan','revival','deep','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
+  ['analyzer','levels','scan','revival','deep','liquidation','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
   if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
 // Analyzer
@@ -126,6 +126,8 @@ function renderDeep(d){
   <button type="button" id="deep-share">Share result</button>
   <div class="grid"><div><h3>Bullish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderUp,'pos')}</table></div>
   <div><h3>Bearish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderDown,'neg')}</table></div></div>
+
+  ${volumeTargetsHtml(d)}
 
   <h3>Mathematical / technical calculations</h3>
   <p class="sub">${esc(e.method)}</p>
@@ -430,4 +432,156 @@ if(installBtn)installBtn.onclick=async()=>{if(!deferredInstall)return;deferredIn
 notifyStatus();
 setTimeout(()=>loadRevival(true),1500); // first automatic check on page load, then every 10 minutes; one-time permission already granted is remembered, never re-asked
 
+
+/* Futures liquidation estimate.
+   Position notional N = margin × leverage. Backing B = margin (isolated)
+   or whole wallet (cross). Equity reaches maintenance margin (rate × N)
+   after an adverse move fraction m = B/N − maintenanceRate, so:
+     isolated long  liq ≈ entry × (1 − 1/leverage + maintenanceRate)
+     isolated short liq ≈ entry × (1 + 1/leverage − maintenanceRate)
+     cross uses B = wallet instead of margin in m.
+   Real exchanges use mark price, maintenance tiers, fees and funding, so
+   the real liquidation price will differ. */
+function liquidation(input){
+  const wallet=+input.wallet,margin=+input.margin,entry=+input.entryPrice;
+  const leverage=clamp(+input.leverage||1,1,200);
+  const maintenanceRate=clamp((+input.maintenanceRatePct||0.5)/100,0,0.5);
+  if(!(wallet>0&&margin>0&&entry>0))return{error:'Wallet, margin and entry price must all be above 0.'};
+  if(margin>wallet)return{error:'Margin used cannot be more than the futures wallet balance.'};
+  const notional=margin*leverage,quantity=notional/entry;
+  function side(direction,mode){
+    const backing=mode==='cross'?wallet:margin;
+    const moveFrac=backing/notional-maintenanceRate;
+    const alreadyAtRisk=moveFrac<=0;
+    const liqPrice=alreadyAtRisk?entry:entry*(direction==='long'?1-moveFrac:1+moveFrac);
+    const lossAtLiquidation=Math.min(backing,notional*Math.max(moveFrac,0));
+    return{direction,mode,backingUsdt:backing,
+      liquidationPrice:liqPrice,
+      moveToLiquidationPct:+(Math.max(moveFrac,0)*100).toFixed(4),
+      lossAtLiquidationUsdt:+lossAtLiquidation.toFixed(2),
+      remainingWalletUsdt:+(wallet-lossAtLiquidation).toFixed(2),
+      alreadyAtRisk};
+  }
+  const rows=[side('long','isolated'),side('long','cross'),
+    side('short','isolated'),side('short','cross')];
+  const selMode=input.mode==='cross'?'cross':'isolated';
+  const longRow=rows.find(r=>r.direction==='long'&&r.mode===selMode);
+  const shortRow=rows.find(r=>r.direction==='short'&&r.mode===selMode);
+  const pnlTable=[-10,-5,-2,-1,-0.5,0.5,1,2,5,10].map(p=>{
+    const f=p/100;
+    const cap=(pnl,row)=>Math.max(pnl,-row.lossAtLiquidationUsdt);
+    return{priceMovePct:p,price:entry*(1+f),
+      longPnlUsdt:+cap(notional*f,longRow).toFixed(2),
+      shortPnlUsdt:+cap(-notional*f,shortRow).toFixed(2),
+      longLiquidated:p<=-longRow.moveToLiquidationPct,
+      shortLiquidated:p>=shortRow.moveToLiquidationPct};
+  });
+  const warnings=[];
+  if(leverage>=100)warnings.push(`At ${leverage}× isolated, liquidation is only about ${longRow.moveToLiquidationPct}% away — a tiny normal price wiggle can liquidate the position. Extremely risky.`);
+  else if(leverage>=50)warnings.push(`At ${leverage}× isolated, liquidation is only about ${longRow.moveToLiquidationPct}% away. Very risky.`);
+  else if(leverage>=20)warnings.push(`At ${leverage}× isolated, liquidation is about ${longRow.moveToLiquidationPct}% away. High risk.`);
+  if(selMode==='cross')warnings.push('Cross margin puts the whole futures wallet behind this position — liquidation can lose far more than the margin used.');
+  return{walletUsdt:wallet,marginUsdt:margin,leverage,entryPrice:entry,
+    maintenanceRatePct:+(maintenanceRate*100).toFixed(4),
+    positionSizeUsdt:+notional.toFixed(2),quantity,
+    rows,pnlTable,warnings,
+    formulas:{
+      isolatedLong:'entry × (1 − 1/leverage + maintenance rate)',
+      isolatedShort:'entry × (1 + 1/leverage − maintenance rate)',
+      cross:'same, but backing = whole wallet: adverse move to liquidation ≈ wallet/(margin×leverage) − maintenance rate'},
+    disclaimer:'Approximation only. Real liquidation depends on the exchange mark price, maintenance-margin tiers, trading fees, funding payments and other open positions. Fees/funding are not included. Demo/analysis only, not financial advice. High leverage can lose the whole margin or wallet very quickly.'};
+}
+
+
+// ---- Volume required for target prices (inside Deep Direction) ----
+let lastVolumeTargets=null;
+function volumeTargetsHtml(d){
+  const vt=d.volumeTargets; lastVolumeTargets=vt||null;
+  if(!vt)return '<h3>Volume required for target prices</h3><p>Not enough candle history to estimate.</p>';
+  const row=r=>`<tr><td>${fmt(r.targetPrice)}</td><td class="${r.movePct>=0?'pos':'neg'}">${r.movePct>=0?'+':''}${r.movePct}%</td>
+    <td><b>${money(r.estimatedTotal24hVolumeUsdt.typical)}</b><br><span class="sub">range ${money(r.estimatedTotal24hVolumeUsdt.low)} – ${money(r.estimatedTotal24hVolumeUsdt.high)}</span></td>
+    <td>${money(r.estimatedAdditionalVolumeUsdt.typical)}<br><span class="sub">range ${money(r.estimatedAdditionalVolumeUsdt.low)} – ${money(r.estimatedAdditionalVolumeUsdt.high)}</span></td>
+    <td>${r.multipleVsQuietAverage}× quiet avg<br><span class="sub">${r.multipleVsCurrent24h}× current 24h</span></td>
+    <td>${esc(r.confidence)}</td></tr>`;
+  return `<h3>Volume required to reach target prices — estimate</h3>
+  <p>Current price <b>${fmt(vt.currentPrice)}</b> · Current 24h volume <b>${money(vt.current24hVolumeUsdt)}</b> (${vt.current24hCoinVolume==null?'—':Number(vt.current24hCoinVolume).toLocaleString()} ${esc(d.symbol)}) · Quiet-average day <b>${money(vt.quietAverageDailyVolumeUsdt)}</b> · Current volume is <b>${vt.currentMultipleVsQuiet}×</b> the quiet average.</p>
+  <p class="sub">${esc(vt.model.formula)} ${esc(vt.model.basis)}</p>
+  ${vt.workedExample?`<p>${esc(vt.workedExample)}</p>`:''}
+  <table><tr><th>Target price</th><th>Move needed</th><th>Estimated total USDT volume required during the move</th><th>Additional volume above current 24h</th><th>Volume multiple</th><th>Confidence</th></tr>
+  ${vt.targets.map(row).join('')}</table>
+  <p><label>Custom target price <input id="deep-custom-target" type="number" step="any" min="0" placeholder="e.g. 0.12"></label>
+  <button type="button" onclick="calcCustomVolumeTarget()">Calculate volume for custom target</button></p>
+  <div id="deep-custom-result"></div>
+  <p class="sub"><b>Estimate only — not a guarantee.</b> ${esc(vt.disclaimer)}</p>`;
+}
+window.calcCustomVolumeTarget=function(){
+  const vt=lastVolumeTargets; const el=$('#deep-custom-result'); if(!vt||!el)return;
+  const target=parseFloat(($('#deep-custom-target')||{}).value);
+  if(!(target>0)||target===vt.currentPrice){el.textContent='Enter a target price above 0 and different from the current price.';return;}
+  const model=target>vt.currentPrice?vt.model.up:vt.model.down;
+  const move=Math.abs(Math.log(target/vt.currentPrice));
+  const totalFor=a=>vt.quietAverageDailyVolumeUsdt*Math.max(0.05,Math.min(5000,move/a));
+  const typical=totalFor(model.aTypical),low=totalFor(model.aStrong),high=totalFor(model.aWeak);
+  const pctMove=((target/vt.currentPrice)-1)*100;
+  el.innerHTML=`<p>Target <b>${fmt(target)}</b> (${pctMove>=0?'+':''}${pctMove.toFixed(2)}% from ${fmt(vt.currentPrice)}): estimated total USDT volume required during the move <b>${money(typical)}</b> (range ${money(low)} – ${money(high)}), additional above current 24h about <b>${money(Math.max(0,typical-vt.current24hVolumeUsdt))}</b>, about <b>${(typical/vt.quietAverageDailyVolumeUsdt).toFixed(2)}×</b> the quiet-average day. Confidence: ${esc(model.confidence)}. Estimate only — order-book depth and selling pressure can change this completely.</p>`;
+};
+
+// ---- Liquidation Calculator (separate section) ----
+function renderLiquidation(){
+  const el=$('#liq-result'); if(!el)return;
+  const num=id=>parseFloat(($('#'+id)||{}).value);
+  const r=liquidation({wallet:num('liq-wallet'),margin:num('liq-margin'),
+    leverage:num('liq-leverage'),entryPrice:num('liq-entry'),
+    maintenanceRatePct:num('liq-maintenance'),mode:$('#liq-mode').value});
+  if(r.error){el.innerHTML=`<p class="neg"><b>${esc(r.error)}</b></p>`;return;}
+  const sym=($('#liq-symbol').value||'BTC').toUpperCase();
+  const row=x=>`<tr><td><b>${x.direction==='long'?'Long (up)':'Short (down)'}</b></td><td>${x.mode}</td>
+    <td><b>${fmt(x.liquidationPrice)}</b></td><td>${x.moveToLiquidationPct}% ${x.direction==='long'?'down':'up'}</td>
+    <td>${money(x.lossAtLiquidationUsdt)}</td><td>${money(x.remainingWalletUsdt)}</td></tr>`;
+  el.innerHTML=`
+  <p>Position size: <b>${money(r.positionSizeUsdt)}</b> (${money(r.marginUsdt)} margin × ${r.leverage}×) ·
+  Quantity: <b>${Number(r.quantity).toLocaleString(undefined,{maximumFractionDigits:6})} ${esc(sym)}</b> ·
+  Entry: <b>${fmt(r.entryPrice)}</b> · Wallet: <b>${money(r.walletUsdt)}</b> · Maintenance rate: <b>${r.maintenanceRatePct}%</b> (editable — exchanges and tiers differ)</p>
+  ${r.warnings.map(w=>`<p class="neg"><b>⚠️ ${esc(w)}</b></p>`).join('')}
+  <table><tr><th>Direction</th><th>Margin mode</th><th>Estimated liquidation price</th><th>Move to liquidation</th><th>Loss at liquidation</th><th>Remaining wallet</th></tr>
+  ${r.rows.map(row).join('')}</table>
+  <p class="sub">Formulas: isolated long liquidation ≈ ${esc(r.formulas.isolatedLong)}; isolated short ≈ ${esc(r.formulas.isolatedShort)}; cross: ${esc(r.formulas.cross)}. In isolated mode only the margin used backs the position; in cross mode the whole wallet backs it, so liquidation is further away but can lose much more.</p>
+  <h4>Profit / loss at price moves (${esc($('#liq-mode').value)} margin, capped at liquidation)</h4>
+  <table><tr><th>Price move</th><th>Price</th><th>Long PnL</th><th>Short PnL</th></tr>
+  ${r.pnlTable.map(p=>`<tr><td>${p.priceMovePct>=0?'+':''}${p.priceMovePct}%</td><td>${fmt(p.price)}</td>
+    <td class="${p.longPnlUsdt>=0?'pos':'neg'}">${money(p.longPnlUsdt)}${p.longLiquidated?' <b>LIQUIDATED</b>':''}</td>
+    <td class="${p.shortPnlUsdt>=0?'pos':'neg'}">${money(p.shortPnlUsdt)}${p.shortLiquidated?' <b>LIQUIDATED</b>':''}</td></tr>`).join('')}</table>
+  <p class="sub"><b>Approximation only.</b> ${esc(r.disclaimer)}</p>`;
+}
+async function loadLiquidationPrice(){
+  const sym=($('#liq-symbol').value||'BTC').trim().toUpperCase().replace(/USDT$/,'');
+  $('#liq-symbol').value=sym;
+  const status=$('#liq-price-status');
+  try{
+    const price=await fetchLivePrice(sym);
+    if(!(price>0))throw new Error('price not found');
+    $('#liq-entry').value=price;
+    if(status)status.textContent='Live '+sym+' price loaded: '+fmt(price)+' — you can also type any manual entry price.';
+  }catch(e){
+    if(status)status.textContent='Could not load live price for '+sym+' ('+e.message+'). Type the entry price manually — the calculator works offline/manual too.';
+  }
+  renderLiquidation();
+}
+function initLiquidation(){
+  if(!$('#liq-result'))return;
+  ['liq-wallet','liq-margin','liq-leverage','liq-entry','liq-maintenance','liq-mode','liq-direction']
+    .forEach(id=>{const n=$('#'+id);if(n)n.addEventListener('input',renderLiquidation);if(n)n.addEventListener('change',renderLiquidation);});
+  const fetchBtn=$('#liq-fetch'); if(fetchBtn)fetchBtn.onclick=loadLiquidationPrice;
+  const form=$('#liq-form'); if(form)form.onsubmit=e=>{e.preventDefault();loadLiquidationPrice();};
+  renderLiquidation();
+  loadLiquidationPrice(); // default example: BTC live price, $100 wallet, $10 margin, 150x
+}
+
+async function fetchLivePrice(sym){
+  const d=await api('/api/coins'); const c=(d.coins||[]).find(x=>x.symbol===sym);
+  if(c&&c.price>0)return c.price;
+  const a=await api('/api/analyze?symbol='+encodeURIComponent(sym)+'&tf=4h'); return a.price;
+}
+
+initLiquidation();
 renderRecent();renderWatch();analyze('BTC');

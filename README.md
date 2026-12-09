@@ -15,7 +15,7 @@ The `docs/` folder is a static GitHub Pages version that runs entirely in
 your browser: it fetches live public market data directly (Gate.io USDT
 perpetuals + funding, Binance spot via its public data API, both with CORS
 enabled) and does all analysis client-side. No server, no sign-up, no API
-key. It has the same Analyzer, Level Watch, Market Scan, Revival / Gainers, Deep Direction and All Coins tabs;
+key. It has the same Analyzer, Level Watch, Market Scan, Revival / Gainers, Deep Direction, Liquidation Calc and All Coins tabs;
 watchlist and breakout alerts are saved in your browser (localStorage).
 Browser notifications (see below) work while the page/app is open or
 installed and running; like the Node version, it sends no email notifications
@@ -73,6 +73,37 @@ and cannot alert when fully closed (no push server).
     **separately** from the evidence-based probability, and capped at **10%**
     of the combined view (90% evidence + 10% astro, formula stated in the
     UI). It does not guarantee success. Copy/share result summary included.
+- **Volume required for target prices (inside Deep Direction)** — estimates
+  how much 24h USDT volume a coin would need to reach higher (and lower)
+  target prices: a preset ladder (+10%, +20%, +40%, +50%, +60%, +80%, +100%,
+  −10%, −20%, −40%) plus your own custom target (e.g. if $2M volume took a
+  token to 10 cents, enter 0.12 / 0.14 / 0.15 / 0.16 / 0.18 / 0.20 to
+  estimate the volume for those prices). Model: Amihud-style linear price impact —
+  estimated total volume during the move = quiet-average daily volume ×
+  |log(target/current)| / a, where `a` is the median historical daily
+  log-move per 1× quiet-average volume on same-direction days over the
+  last 180 daily candles; the range uses the 25th–75th percentile of `a`. Table
+  shows target price, % move, estimated total and additional volume
+  (low/typical/high), multiples vs quiet average and current 24h volume,
+  and confidence. **Estimate only:** order-book depth, sell walls, unlocks,
+  news and whole-market moves can make the real volume needed far lower or
+  far higher; volume alone does not guarantee any target.
+- **Liquidation Calculator (separate tab)** — futures liquidation estimate
+  for long (up) and short (down), isolated and cross margin side by side.
+  Inputs: coin (live price fetched, manual entry-price override works
+  offline), futures wallet balance (default $100), margin used (default
+  $10), leverage 1–200x (default 150x), direction, margin mode, and
+  maintenance margin rate % (default 0.5%, editable — exchanges/tiers
+  differ). Outputs: position size (margin × leverage), quantity, estimated
+  liquidation price, % move to liquidation, loss at liquidation, remaining
+  wallet, high-leverage warnings, and a PnL table at ±0.5/1/2/5/10% moves
+  capped at liquidation. Formulas: isolated long liquidation ≈
+  entry × (1 − 1/leverage + maintenance rate); isolated short ≈
+  entry × (1 + 1/leverage − maintenance rate); cross uses the whole wallet
+  as backing (adverse move ≈ wallet/(margin×leverage) − maintenance rate).
+  **Approximation only:** real liquidation uses exchange mark price,
+  maintenance tiers, fees and funding (not included). At 150x isolated,
+  liquidation is typically well under 1% away — extremely risky.
 - **All Coins** — Binance spot USDT pairs plus USDT perpetuals (see data
   sources below), live price, 24h change, both volume types, PERP/SPOT
   badges, sorted by volume, with search. Tap a coin to analyze it.
@@ -166,7 +197,7 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
   (`tf` is one of `15m`, `1h`, `4h`, `1d`)
 - `GET /api/scan` — buying candidates / selling pressure lists
 - `GET /api/levels?watch=BTC,FIGHT` — Level Watch groups: `justBroke`, `retesting`, `nearLevel` (watchlist coins included in the scan pool)
-- `GET /api/deep?symbol=BTC` — Deep Direction: evidence-based probability, math (Fibonacci, pivots, regression, volatility, volume profile), fundamentals, launch-date astrological calculations (natal/transits/cycles/upcoming dates, astro lean separate, max 10% of combined)
+- `GET /api/deep?symbol=BTC` — Deep Direction: evidence-based probability, math (Fibonacci, pivots, regression, volatility, volume profile), fundamentals, launch-date astrological calculations (natal/transits/cycles/upcoming dates, astro lean separate, max 10% of combined), and `volumeTargets` (estimated volume required for preset/custom target prices, with range and confidence)
 - `GET /api/revival` — Early Activity list (dead coins waking up, 15m spike/whale-size volume, early score) + Dead Coin Revival list + Top Gainers
 
 ## Data sources and honest limits
@@ -194,6 +225,11 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
   (CORS-enabled, no key, may be delayed or rate-limited). Genesis/listing
   dates are as reported there; where unavailable, the first fetched exchange
   candle is used and labelled an approximate proxy.
+- **Volume-for-target and liquidation figures are estimates.** The volume
+  model is fitted to the coin's own past price/volume days; thin data gives
+  low confidence, and real order-book depth can change the answer
+  completely. Liquidation prices ignore fees, funding, mark-price and
+  maintenance-tier differences between exchanges.
 - No trading, no orders, no account connection. This tool only reads public
   market data.
 
@@ -206,6 +242,7 @@ lib/analysis.js    Signal scoring, probability ladder, Level Watch classificatio
 lib/revival.js     Early Activity + Dead Coin Revival / Top Gainers detection and scoring
 lib/astro.js       Astronomical positions/aspects/cycles computed in code (experimental astro lean)
 lib/deep.js        Deep Direction: math, fundamentals context, evidence vs astro probability
+lib/calculators.js Volume-required-for-target estimate + futures liquidation calculator
 public/            Vanilla JS frontend + PWA (manifest, service worker, icons)
 docs/              Static GitHub Pages version (browser-only, same features, PWA)
 ```
