@@ -75,6 +75,20 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
 
 
 // Buying vs selling pressure gauge + per-timeframe split.
+function fundingHtml(f){
+  if(!f)return '';
+  const t=f.typicalDrag;
+  return `<div class="card"><h3>Funding fee impact</h3>
+  <p>Funding rate <b>${f.ratePct.toFixed(4)}% per ${f.intervalHours}h</b> (<b>${f.annualizedPct>=0?'+':''}${f.annualizedPct.toFixed(1)}% annualized</b> if unchanged) ·
+  <b>${esc(f.payer==='neither'?'Neither side pays':f.payer+' pay '+f.receiver)}</b> · Crowding: <b>${esc(f.crowding)}</b></p>
+  <p>${esc(f.interpretation)}.</p>
+  <p>Fee drag example: $100 margin at 20x ($2,000 position) — paying side pays about <b>${money(t.payerCostPerIntervalUsdt)} per interval</b>
+  (${t.payerCostPctOfMarginPerInterval}% of margin, about ${money(t.payerCostPerDayUsdt)}/day) at the current rate;
+  long ${t.longCostPerIntervalUsdt>0?'pays':t.longCostPerIntervalUsdt<0?'receives':'pays/receives'} ${money(Math.abs(t.longCostPerIntervalUsdt))},
+  short ${t.shortCostPerIntervalUsdt>0?'pays':t.shortCostPerIntervalUsdt<0?'receives':'pays/receives'} ${money(Math.abs(t.shortCostPerIntervalUsdt))} per interval.
+  Higher leverage multiplies the drag as % of margin (150x: rate × 150 per interval).</p>
+  <p class="sub">${esc(f.formula)} The rate resets every interval and can flip sign; extreme funding alone is not automatically bullish or bearish — it is scored in context with price direction and buying/selling pressure (see Funding signal points).</p></div>`;
+}
 function pressureHtml(p,byTf,symbol){
   if(!p)return '';
   const rows=byTf?Object.entries(byTf).filter(([,v])=>v).map(([t,v])=>
@@ -113,6 +127,7 @@ async function analyze(sym){const seq=++analyzeSeq;
     ${d.reversalRisk&&d.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(d.reversalRisk.message)}</div>`:''}
     ${d.shortTerm&&d.trend?`<p><b>Short-term (15m/1h): Bullish ${d.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${d.trend.bullish}%</b><br><span class="sub">${esc(d.shortTerm.basis)} · ${esc(d.trend.basis)}</span></p>`:''}
     ${pressureHtml(d.pressure,d.pressureByTimeframe,d.symbol)}
+    ${fundingHtml(d.fundingInfo)}
     ${d.scoreBreakdown?`<p class="sub">Why this %: signal score before guardrail ${d.scoreBreakdown.bullishBeforeGuardrail}%${d.scoreBreakdown.guardrailPenaltyPoints?`, exhaustion penalty −${d.scoreBreakdown.guardrailPenaltyPoints} points, bullish cap ${d.scoreBreakdown.bullishCapApplied}%`:''} → final ${d.scoreBreakdown.finalBullish}%. ${esc(d.scoreBreakdown.explanation)}</p>`:''}
     <p>24h change: <b class="${m.change24h>=0?'pos':'neg'}">${m.change24h==null?'—':m.change24h.toFixed(2)+'%'}</b> ·
     USDT volume (money): <b>${money(m.usdtVolume)}</b> · ${esc(assetInfo(d.symbol,d).noun)} volume: <b>${m.coinVolume==null?'—':Number(m.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${esc(d.symbol)}</b> ·
@@ -213,6 +228,7 @@ function renderDeep(d){
   ${e.reversalRisk&&e.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(e.reversalRisk.message)}</div>`:''}
   ${e.shortTerm&&e.trend?`<p><b>Short-term (15m/1h): Bullish ${e.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${e.trend.bullish}%</b><br><span class="sub">${esc(e.shortTerm.basis)} · ${esc(e.trend.basis)}</span></p>`:''}
   ${e.pressure?pressureHtml(e.pressure['15m']||e.pressure['4h'],e.pressure.byTimeframe,d.symbol):''}
+  ${fundingHtml(e.funding)}
   ${bar('Combined view — 90% evidence + 10% astrological lean (experimental)',d.combined.bullishPct)}
   <p class="sub">${esc(d.combined.formula)}</p>
   <p>Invalidation level: <b>${fmt(d.invalidationLevel)}</b> — ${esc(d.invalidationNote)}</p>
@@ -538,8 +554,9 @@ setTimeout(()=>loadRevival(true),1500); // first automatic check on page load, t
      isolated long  liq ≈ entry × (1 − 1/leverage + maintenanceRate)
      isolated short liq ≈ entry × (1 + 1/leverage − maintenanceRate)
      cross uses B = wallet instead of margin in m.
-   Real exchanges use mark price, maintenance tiers, fees and funding, so
-   the real liquidation price will differ. */
+   Funding impact is included below at the current rate held constant;
+   real exchanges use mark price and maintenance tiers, so the real
+   liquidation price will differ. */
 function liquidation(input){
   const wallet=+input.wallet,margin=+input.margin,entry=+input.entryPrice;
   const leverage=clamp(+input.leverage||1,1,200);
@@ -547,32 +564,87 @@ function liquidation(input){
   if(!(wallet>0&&margin>0&&entry>0))return{error:'Wallet, margin and entry price must all be above 0.'};
   if(margin>wallet)return{error:'Margin used cannot be more than the futures wallet balance.'};
   const notional=margin*leverage,quantity=notional/entry;
-  function side(direction,mode){
+  // Funding fee impact. Positive rate: longs pay shorts. Negative rate:
+  // shorts pay longs. Payment per interval = position notional x rate
+  // (signed as a cost: positive = you pay, negative = you receive).
+  // Assumes the current rate stays constant and one payment lands at the
+  // end of each interval held; in reality the rate is reset every interval
+  // and whether you pay depends on holding through the funding timestamp.
+  const fundingRatePct=clamp(input.fundingRatePct==null||input.fundingRatePct===''?0:+input.fundingRatePct,-5,5);
+  const fundingRate=fundingRatePct/100;
+  const fundingIntervalHours=clamp(+input.fundingIntervalHours||8,0.25,24);
+  const holdingHours=clamp(input.holdingHours==null||input.holdingHours===''?24:+input.holdingHours,0,24*365);
+  const fundingPayments=Math.floor(holdingHours/fundingIntervalHours+1e-9);
+  const selMode=input.mode==='cross'?'cross':'isolated';
+  function side(direction,mode,payments){
     const backing=mode==='cross'?wallet:margin;
     const moveFrac=backing/notional-maintenanceRate;
     const alreadyAtRisk=moveFrac<=0;
     const liqPrice=alreadyAtRisk?entry:entry*(direction==='long'?1-moveFrac:1+moveFrac);
     const lossAtLiquidation=Math.min(backing,notional*Math.max(moveFrac,0));
+    const perIntervalCostUsdt=(direction==='long'?1:-1)*notional*fundingRate;
+    const cumulativeFundingUsdt=perIntervalCostUsdt*payments;
+    // Funding paid comes out of the backing (isolated margin / cross
+    // wallet); funding received adds to it. Liquidation moves accordingly.
+    const backingAfterFundingUsdt=backing-cumulativeFundingUsdt;
+    const adjMoveFrac=backingAfterFundingUsdt/notional-maintenanceRate;
+    const fundingExhaustsBacking=adjMoveFrac<=0&&payments>0;
+    const adjLiqPrice=fundingExhaustsBacking||adjMoveFrac<=0?entry
+      :entry*(direction==='long'?1-adjMoveFrac:1+adjMoveFrac);
+    // Price must move by the cumulative funding fraction to break even:
+    // long: (P-entry)/entry = rate x payments; short: (entry-P)/entry =
+    // -rate x payments. Both solve to entry x (1 + rate x payments).
+    const breakEvenPrice=Math.max(entry*(1+fundingRate*payments),entry*0.0001);
     return{direction,mode,backingUsdt:backing,
       liquidationPrice:liqPrice,
       moveToLiquidationPct:+(Math.max(moveFrac,0)*100).toFixed(4),
       lossAtLiquidationUsdt:+lossAtLiquidation.toFixed(2),
       remainingWalletUsdt:+(wallet-lossAtLiquidation).toFixed(2),
-      alreadyAtRisk};
+      alreadyAtRisk,
+      fundingPerIntervalUsdt:+perIntervalCostUsdt.toFixed(4),
+      fundingPaysOrReceives:perIntervalCostUsdt>0?'pays':perIntervalCostUsdt<0?'receives':'none',
+      cumulativeFundingUsdt:+cumulativeFundingUsdt.toFixed(4),
+      cumulativeFundingPctOfMargin:+(cumulativeFundingUsdt/margin*100).toFixed(2),
+      cumulativeFundingPctOfWallet:+(cumulativeFundingUsdt/wallet*100).toFixed(2),
+      fundingPerIntervalPctOfMargin:+(perIntervalCostUsdt/margin*100).toFixed(2),
+      backingAfterFundingUsdt:+backingAfterFundingUsdt.toFixed(2),
+      breakEvenPrice,
+      breakEvenMovePct:+(((breakEvenPrice/entry)-1)*100).toFixed(4),
+      adjustedLiquidationPrice:adjLiqPrice,
+      adjustedMoveToLiquidationPct:+(Math.max(adjMoveFrac,0)*100).toFixed(4),
+      fundingExhaustsBacking,
+      intervalsToExhaustBacking:perIntervalCostUsdt>0?+(Math.max(backing-maintenanceRate*notional,0)/perIntervalCostUsdt).toFixed(2):null,
+      hoursToExhaustBacking:perIntervalCostUsdt>0?+(Math.max(backing-maintenanceRate*notional,0)/perIntervalCostUsdt*fundingIntervalHours).toFixed(1):null};
   }
-  const rows=[side('long','isolated'),side('long','cross'),
-    side('short','isolated'),side('short','cross')];
-  const selMode=input.mode==='cross'?'cross':'isolated';
+  const rows=[side('long','isolated',fundingPayments),side('long','cross',fundingPayments),
+    side('short','isolated',fundingPayments),side('short','cross',fundingPayments)];
   const longRow=rows.find(r=>r.direction==='long'&&r.mode===selMode);
   const shortRow=rows.find(r=>r.direction==='short'&&r.mode===selMode);
+  const fundingTimeline=[1,3,9,21].map(n=>{
+    const l=side('long',selMode,n),s=side('short',selMode,n);
+    const hours=n*fundingIntervalHours;
+    return{intervals:n,hours,
+      label:hours<24?hours+'h':(hours/24)+'d',
+      longCumulativeFundingUsdt:l.cumulativeFundingUsdt,
+      shortCumulativeFundingUsdt:s.cumulativeFundingUsdt,
+      longFundingPctOfMargin:l.cumulativeFundingPctOfMargin,
+      shortFundingPctOfMargin:s.cumulativeFundingPctOfMargin,
+      longBreakEvenPrice:l.breakEvenPrice,shortBreakEvenPrice:s.breakEvenPrice,
+      longAdjustedLiquidationPrice:l.adjustedLiquidationPrice,
+      shortAdjustedLiquidationPrice:s.adjustedLiquidationPrice,
+      longFundingExhaustsBacking:l.fundingExhaustsBacking,
+      shortFundingExhaustsBacking:s.fundingExhaustsBacking};
+  });
   const pnlTable=[-10,-5,-2,-1,-0.5,0.5,1,2,5,10].map(p=>{
     const f=p/100;
     const cap=(pnl,row)=>Math.max(pnl,-row.lossAtLiquidationUsdt);
     return{priceMovePct:p,price:entry*(1+f),
       longPnlUsdt:+cap(notional*f,longRow).toFixed(2),
       shortPnlUsdt:+cap(-notional*f,shortRow).toFixed(2),
-      longLiquidated:p<=-longRow.moveToLiquidationPct,
-      shortLiquidated:p>=shortRow.moveToLiquidationPct};
+      longPnlAfterFundingUsdt:+Math.max(notional*f-longRow.cumulativeFundingUsdt,-longRow.backingUsdt).toFixed(2),
+      shortPnlAfterFundingUsdt:+Math.max(-notional*f-shortRow.cumulativeFundingUsdt,-shortRow.backingUsdt).toFixed(2),
+      longLiquidated:p<=-longRow.adjustedMoveToLiquidationPct,
+      shortLiquidated:p>=shortRow.adjustedMoveToLiquidationPct};
   });
   const warnings=[];
   const isoRow=rows.find(r=>r.direction==='long'&&r.mode==='isolated');
@@ -580,17 +652,39 @@ function liquidation(input){
   else if(leverage>=50)warnings.push(`At ${leverage}× isolated, liquidation is only about ${isoRow.moveToLiquidationPct}% away. Very risky.`);
   else if(leverage>=20)warnings.push(`At ${leverage}× isolated, liquidation is about ${isoRow.moveToLiquidationPct}% away. High risk.`);
   if(selMode==='cross')warnings.push('Cross margin puts the whole futures wallet behind this position — liquidation can lose far more than the margin used.');
+  const payerRow=fundingRate>0?longRow:fundingRate<0?shortRow:null;
+  if(payerRow&&Math.abs(payerRow.fundingPerIntervalPctOfMargin)>=5)
+    warnings.push(`Funding drag is heavy: the ${payerRow.direction} pays about $${Math.abs(payerRow.fundingPerIntervalUsdt).toFixed(2)} every ${fundingIntervalHours}h — ${Math.abs(payerRow.fundingPerIntervalPctOfMargin)}% of the $${margin} margin per interval (${leverage}× leverage multiplies the funding rate).`);
+  if(payerRow&&payerRow.cumulativeFundingPctOfMargin>=100)
+    warnings.push(`At the current funding rate, holding ${holdingHours}h costs the ${payerRow.direction} about $${Math.abs(payerRow.cumulativeFundingUsdt).toFixed(2)} in funding — ${payerRow.cumulativeFundingPctOfMargin}% of margin. Funding alone can push the ${selMode} position to liquidation in about ${payerRow.hoursToExhaustBacking}h even if price does not move (backing minus maintenance margin, divided by the per-interval payment).`);
+  else if(payerRow&&payerRow.cumulativeFundingPctOfMargin>=25)
+    warnings.push(`Holding ${holdingHours}h at the current funding rate costs the ${payerRow.direction} about $${Math.abs(payerRow.cumulativeFundingUsdt).toFixed(2)} — ${payerRow.cumulativeFundingPctOfMargin}% of margin — before any price move. Break-even price shifts to ${payerRow.breakEvenPrice.toPrecision(6)}.`);
+  if(payerRow&&payerRow.fundingExhaustsBacking)
+    warnings.push(`Funding payments alone exhaust the ${selMode} backing within the holding time — the adjusted liquidation price is effectively the entry price.`);
+  const funding={
+    ratePct:+fundingRatePct.toFixed(6),
+    annualizedPct:+(fundingRate*(24/fundingIntervalHours)*365*100).toFixed(2),
+    intervalHours:fundingIntervalHours,holdingHours,payments:fundingPayments,
+    payer:fundingRate>0?'longs':fundingRate<0?'shorts':'neither (rate is 0)',
+    receiver:fundingRate>0?'shorts':fundingRate<0?'longs':'neither',
+    whoPays:fundingRate>0?'Positive funding: longs pay shorts every interval.'
+      :fundingRate<0?'Negative funding: shorts pay longs every interval.'
+      :'Funding rate is 0: neither side pays at this rate.',
+    longPerIntervalUsdt:longRow.fundingPerIntervalUsdt,
+    shortPerIntervalUsdt:shortRow.fundingPerIntervalUsdt,
+    formula:'Funding payment per interval = position notional (margin × leverage) × funding rate. Long cost = +notional × rate; short cost = −notional × rate (positive cost = pays, negative = receives). Cumulative = per-interval × payments. Break-even ≈ entry × (1 + rate × payments). Adjusted liquidation: backing (isolated margin / cross wallet) is reduced by funding paid (increased by funding received), then the same liquidation formula is applied.',
+    assumptions:'Assumes the current funding rate stays constant and one payment lands at the end of each interval held. In reality the rate is reset every interval (it can shrink, grow or flip sign), payment depends on holding through the funding timestamp, exchanges use mark price and differ in interval (8h default; some instruments 4h or 1h) and caps. Trading fees are excluded separately. Funding received is not guaranteed income.'};
   return{walletUsdt:wallet,marginUsdt:margin,leverage,entryPrice:entry,
     maintenanceRatePct:+(maintenanceRate*100).toFixed(4),
     positionSizeUsdt:+notional.toFixed(2),quantity,
-    rows,pnlTable,warnings,
+    rows,pnlTable,warnings,funding,fundingTimeline,
     formulas:{
       isolatedLong:'entry × (1 − 1/leverage + maintenance rate)',
       isolatedShort:'entry × (1 + 1/leverage − maintenance rate)',
-      cross:'same, but backing = whole wallet: adverse move to liquidation ≈ wallet/(margin×leverage) − maintenance rate'},
-    disclaimer:'Approximation only. Real liquidation depends on the exchange mark price, maintenance-margin tiers, trading fees, funding payments and other open positions. Fees/funding are not included. Demo/analysis only, not financial advice. High leverage can lose the whole margin or wallet very quickly.'};
+      cross:'same, but backing = whole wallet: adverse move to liquidation ≈ wallet/(margin×leverage) − maintenance rate',
+      funding:funding.formula},
+    disclaimer:'Approximation only. Real liquidation depends on the exchange mark price, maintenance-margin tiers, trading fees, funding-rate changes and other open positions. Funding impact is estimated at the current rate held constant; trading fees are excluded. Demo/analysis only, not financial advice. High leverage can lose the whole margin or wallet very quickly.'};
 }
-
 
 // ---- Volume required for target prices (inside Deep Direction) ----
 let lastVolumeTargets=null;
@@ -625,18 +719,33 @@ window.calcCustomVolumeTarget=function(){
   el.innerHTML=`<p>Target <b>${fmt(target)}</b> (${pctMove>=0?'+':''}${pctMove.toFixed(2)}% from ${fmt(vt.currentPrice)}): estimated total USDT volume required during the move <b>${money(typical)}</b> (range ${money(low)} – ${money(high)}), additional above current 24h about <b>${money(Math.max(0,typical-vt.current24hVolumeUsdt))}</b>, about <b>${(typical/vt.quietAverageDailyVolumeUsdt).toFixed(2)}×</b> the quiet-average day. Confidence: ${esc(model.confidence)}. Estimate only — order-book depth and selling pressure can change this completely.</p>`;
 };
 
-// ---- Liquidation Calculator (separate section) ----
+// ---- Liquidation Calculator (separate section, incl. funding fee impact) ----
 function renderLiquidation(){
   const el=$('#liq-result'); if(!el)return;
   const num=id=>parseFloat(($('#'+id)||{}).value);
+  const preset=($('#liq-holding-preset')||{}).value;
+  let holdingHours=num('liq-holding-hours');
+  if(preset&&preset!=='custom'){holdingHours=parseFloat(preset);
+    const h=$('#liq-holding-hours'); if(h&&document.activeElement!==h)h.value=holdingHours;}
   const r=liquidation({wallet:num('liq-wallet'),margin:num('liq-margin'),
     leverage:num('liq-leverage'),entryPrice:num('liq-entry'),
-    maintenanceRatePct:num('liq-maintenance'),mode:$('#liq-mode').value});
+    maintenanceRatePct:num('liq-maintenance'),mode:$('#liq-mode').value,
+    fundingRatePct:num('liq-funding-rate'),
+    fundingIntervalHours:num('liq-funding-interval'),
+    holdingHours});
   if(r.error){el.innerHTML=`<p class="neg"><b>${esc(r.error)}</b></p>`;return;}
   const sym=($('#liq-symbol').value||'BTC').toUpperCase();
+  const f=r.funding;
+  const signed$=v=>(v>0?'pays ':v<0?'receives ':'')+money(Math.abs(v));
   const row=x=>`<tr><td><b>${x.direction==='long'?'Long (up)':'Short (down)'}</b></td><td>${x.mode}</td>
     <td><b>${fmt(x.liquidationPrice)}</b></td><td>${x.moveToLiquidationPct}% ${x.direction==='long'?'down':'up'}</td>
     <td>${money(x.lossAtLiquidationUsdt)}</td><td>${money(x.remainingWalletUsdt)}</td></tr>`;
+  const frow=x=>`<tr><td><b>${x.direction==='long'?'Long (up)':'Short (down)'}</b></td><td>${x.mode}</td>
+    <td>${signed$(x.fundingPerIntervalUsdt)}<br><span class="sub">${Math.abs(x.fundingPerIntervalPctOfMargin)}% of margin / interval</span></td>
+    <td>${signed$(x.cumulativeFundingUsdt)}<br><span class="sub">${Math.abs(x.cumulativeFundingPctOfMargin)}% of margin · ${Math.abs(x.cumulativeFundingPctOfWallet)}% of wallet</span></td>
+    <td><b>${fmt(x.breakEvenPrice)}</b><br><span class="sub">${x.breakEvenMovePct>=0?'+':''}${x.breakEvenMovePct}% vs entry</span></td>
+    <td><b>${fmt(x.adjustedLiquidationPrice)}</b><br><span class="sub">${x.adjustedMoveToLiquidationPct}% away after funding${x.fundingExhaustsBacking?' — funding alone exhausts backing/maintenance':''}</span></td>
+    <td>${money(x.backingAfterFundingUsdt)}</td></tr>`;
   el.innerHTML=`
   <p>Position size: <b>${money(r.positionSizeUsdt)}</b> (${money(r.marginUsdt)} margin × ${r.leverage}×) ·
   Quantity: <b>${Number(r.quantity).toLocaleString(undefined,{maximumFractionDigits:6})} ${esc(sym)}</b> ·
@@ -645,11 +754,26 @@ function renderLiquidation(){
   <table><tr><th>Direction</th><th>Margin mode</th><th>Estimated liquidation price</th><th>Move to liquidation</th><th>Loss at liquidation</th><th>Remaining wallet</th></tr>
   ${r.rows.map(row).join('')}</table>
   <p class="sub">Formulas: isolated long liquidation ≈ ${esc(r.formulas.isolatedLong)}; isolated short ≈ ${esc(r.formulas.isolatedShort)}; cross: ${esc(r.formulas.cross)}. In isolated mode only the margin used backs the position; in cross mode the whole wallet backs it, so liquidation is further away but can lose much more.</p>
-  <h4>Profit / loss at price moves (${esc($('#liq-mode').value)} margin, capped at liquidation)</h4>
-  <table><tr><th>Price move</th><th>Price</th><th>Long PnL</th><th>Short PnL</th></tr>
+  <h4>Funding fee impact — holding ${f.holdingHours}h (${f.payments} payment${f.payments===1?'':'s'} at ${f.ratePct}% every ${f.intervalHours}h)</h4>
+  <p><b>${esc(f.whoPays)}</b> Current rate <b>${f.ratePct}% per ${f.intervalHours}h</b> = <b>${f.annualizedPct>=0?'+':''}${f.annualizedPct}% annualized</b> if unchanged. Long ${signed$(f.longPerIntervalUsdt)} per interval; short ${signed$(f.shortPerIntervalUsdt)} per interval, on this ${money(r.positionSizeUsdt)} position.</p>
+  <table><tr><th>Direction</th><th>Margin mode</th><th>Funding per interval</th><th>Cumulative funding (${f.holdingHours}h)</th><th>Break-even price incl. funding</th><th>Adjusted liquidation after funding</th><th>Backing after funding</th></tr>
+  ${r.rows.map(frow).join('')}</table>
+  <h4>Funding over time (${esc($('#liq-mode').value)} margin, current rate held constant)</h4>
+  <table><tr><th>Holding</th><th>Payments</th><th>Long cumulative funding</th><th>Short cumulative funding</th><th>Long adjusted liquidation</th><th>Short adjusted liquidation</th><th>Break-even price</th></tr>
+  ${r.fundingTimeline.map(t=>`<tr><td>${esc(t.label)} (${t.hours}h)</td><td>${t.intervals}</td>
+    <td>${signed$(t.longCumulativeFundingUsdt)}<br><span class="sub">${Math.abs(t.longFundingPctOfMargin)}% of margin</span></td>
+    <td>${signed$(t.shortCumulativeFundingUsdt)}<br><span class="sub">${Math.abs(t.shortFundingPctOfMargin)}% of margin</span></td>
+    <td>${fmt(t.longAdjustedLiquidationPrice)}${t.longFundingExhaustsBacking?' <b>funding-exhausted</b>':''}</td>
+    <td>${fmt(t.shortAdjustedLiquidationPrice)}${t.shortFundingExhaustsBacking?' <b>funding-exhausted</b>':''}</td>
+    <td>${fmt(t.longBreakEvenPrice)}</td></tr>`).join('')}</table>
+  <p class="sub">Funding formula: ${esc(f.formula)} ${esc(f.assumptions)}</p>
+  <h4>Profit / loss at price moves (${esc($('#liq-mode').value)} margin, capped at liquidation; after-funding columns include ${f.holdingHours}h of funding)</h4>
+  <table><tr><th>Price move</th><th>Price</th><th>Long PnL</th><th>Long PnL after funding</th><th>Short PnL</th><th>Short PnL after funding</th></tr>
   ${r.pnlTable.map(p=>`<tr><td>${p.priceMovePct>=0?'+':''}${p.priceMovePct}%</td><td>${fmt(p.price)}</td>
     <td class="${p.longPnlUsdt>=0?'pos':'neg'}">${money(p.longPnlUsdt)}${p.longLiquidated?' <b>LIQUIDATED</b>':''}</td>
-    <td class="${p.shortPnlUsdt>=0?'pos':'neg'}">${money(p.shortPnlUsdt)}${p.shortLiquidated?' <b>LIQUIDATED</b>':''}</td></tr>`).join('')}</table>
+    <td class="${p.longPnlAfterFundingUsdt>=0?'pos':'neg'}">${money(p.longPnlAfterFundingUsdt)}</td>
+    <td class="${p.shortPnlUsdt>=0?'pos':'neg'}">${money(p.shortPnlUsdt)}${p.shortLiquidated?' <b>LIQUIDATED</b>':''}</td>
+    <td class="${p.shortPnlAfterFundingUsdt>=0?'pos':'neg'}">${money(p.shortPnlAfterFundingUsdt)}</td></tr>`).join('')}</table>
   <p class="sub"><b>Approximation only.</b> ${esc(r.disclaimer)}</p>`;
 }
 async function loadLiquidationPrice(){
@@ -657,30 +781,38 @@ async function loadLiquidationPrice(){
   $('#liq-symbol').value=sym;
   const status=$('#liq-price-status');
   try{
-    const price=await fetchLivePrice(sym);
-    if(!(price>0))throw new Error('price not found');
-    $('#liq-entry').value=price;
-    if(status)status.textContent='Live '+sym+' price loaded: '+fmt(price)+' — you can also type any manual entry price.';
+    const m=await fetchLiveMarket(sym);
+    if(!(m.price>0))throw new Error('price not found');
+    $('#liq-entry').value=m.price;
+    let fundingNote=' No live funding rate found (spot-only instrument?) — type the funding rate manually.';
+    if(m.funding!=null&&isFinite(m.funding)){
+      const fr=$('#liq-funding-rate'); if(fr)fr.value=+(m.funding*100).toFixed(6);
+      fundingNote=' Live funding rate loaded: '+(m.funding*100).toFixed(4)+'% per interval ('+(m.funding>0?'longs pay shorts':m.funding<0?'shorts pay longs':'neither side pays')+') — editable; interval defaults to 8h, change it if this instrument funds every 4h/1h.';
+    }
+    if(status)status.textContent='Live '+sym+' price loaded: '+fmt(m.price)+' — you can also type any manual entry price.'+fundingNote;
   }catch(e){
-    if(status)status.textContent='Could not load live price for '+sym+' ('+e.message+'). Type the entry price manually — the calculator works offline/manual too.';
+    if(status)status.textContent='Could not load live price/funding for '+sym+' ('+e.message+'). Type the entry price and funding rate manually — the calculator works offline/manual too.';
   }
   renderLiquidation();
 }
 function initLiquidation(){
   if(!$('#liq-result'))return;
-  ['liq-wallet','liq-margin','liq-leverage','liq-entry','liq-maintenance','liq-mode','liq-direction']
+  ['liq-wallet','liq-margin','liq-leverage','liq-entry','liq-maintenance','liq-mode','liq-direction',
+   'liq-funding-rate','liq-funding-interval','liq-holding-preset','liq-holding-hours']
     .forEach(id=>{const n=$('#'+id);if(n)n.addEventListener('input',renderLiquidation);if(n)n.addEventListener('change',renderLiquidation);});
   const fetchBtn=$('#liq-fetch'); if(fetchBtn)fetchBtn.onclick=loadLiquidationPrice;
   const form=$('#liq-form'); if(form)form.onsubmit=e=>{e.preventDefault();loadLiquidationPrice();};
   renderLiquidation();
-  loadLiquidationPrice(); // default example: BTC live price, $100 wallet, $10 margin, 150x
+  loadLiquidationPrice(); // default example: BTC live price + funding, $100 wallet, $10 margin, 150x
 }
 
-async function fetchLivePrice(sym){
+async function fetchLiveMarket(sym){
   const d=await api('/api/coins'); const c=(d.coins||[]).find(x=>x.symbol===sym);
-  if(c&&c.price>0)return c.price;
-  const a=await api('/api/analyze?symbol='+encodeURIComponent(sym)+'&tf=4h'); return a.price;
+  if(c&&c.price>0)return{price:c.price,funding:c.funding??null};
+  const a=await api('/api/analyze?symbol='+encodeURIComponent(sym)+'&tf=4h');
+  return{price:a.price,funding:a.funding??null};
 }
+async function fetchLivePrice(sym){return (await fetchLiveMarket(sym)).price;}
 
 initLiquidation();
 renderRecent();renderWatch();analyze('BTC');

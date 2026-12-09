@@ -169,4 +169,81 @@ for(const file of ['public/index.html','docs/index.html']){
 }
 console.log('asset types: QCOM/NVDA stock, BTC coin, EDEN token; notification nouns OK');
 
+
+// --- Funding fee impact ---
+// $100 wallet, $10 margin, 150x => $1,500 position. 0.1% funding per 8h:
+// long pays $1.50/interval (15% of margin), short receives; 24h = 3
+// payments = $4.50 cumulative (45% of margin); break-even shifts +0.3%;
+// adjusted liquidation moves closer for the payer, further for receiver.
+const fund=liquidation({wallet:100,margin:10,leverage:150,entryPrice:100,
+  maintenanceRatePct:0.5,fundingRatePct:0.1,fundingIntervalHours:8,holdingHours:24});
+const fLong=fund.rows.find(r=>r.direction==='long'&&r.mode==='isolated');
+const fShort=fund.rows.find(r=>r.direction==='short'&&r.mode==='isolated');
+const fLongCross=fund.rows.find(r=>r.direction==='long'&&r.mode==='cross');
+assert.strictEqual(fund.funding.payments,3);
+assert.strictEqual(fund.funding.payer,'longs');
+assert(Math.abs(fund.funding.annualizedPct-109.5)<0.01,'annualized 0.1%/8h = 109.5%');
+assert.strictEqual(fLong.fundingPerIntervalUsdt,1.5);
+assert.strictEqual(fLong.fundingPerIntervalPctOfMargin,15);
+assert.strictEqual(fLong.cumulativeFundingUsdt,4.5);
+assert.strictEqual(fLong.cumulativeFundingPctOfMargin,45);
+assert.strictEqual(fShort.fundingPerIntervalUsdt,-1.5,'short receives when funding positive');
+assert.strictEqual(fShort.cumulativeFundingUsdt,-4.5);
+assert(Math.abs(fLong.breakEvenPrice-100.3)<1e-9,'long break-even +0.3%');
+assert(Math.abs(fShort.breakEvenPrice-100.3)<1e-9,'short break-even also shifts up (can tolerate +0.3%)');
+assert(fLongCross.adjustedLiquidationPrice>fLongCross.liquidationPrice,
+  'payer adjusted liquidation moves closer (long cross)');
+assert(fShort.adjustedLiquidationPrice>fShort.liquidationPrice,
+  'receiver adjusted liquidation moves further (short isolated)');
+assert(fLong.fundingExhaustsBacking,'150x isolated: funding exhausts maintenance backing in 24h at 0.1%/8h');
+assert(Math.abs(fLong.hoursToExhaustBacking-13.3)<0.2);
+assert(fund.warnings.some(w=>/Funding drag is heavy/.test(w)));
+assert.strictEqual(fund.fundingTimeline.length,4);
+assert.deepStrictEqual(fund.fundingTimeline.map(t=>t.intervals),[1,3,9,21]);
+assert.strictEqual(fund.fundingTimeline[1].longCumulativeFundingUsdt,4.5);
+// Negative funding reverses payer/receiver and break-even direction.
+const negFund=liquidation({wallet:100,margin:10,leverage:150,entryPrice:100,
+  maintenanceRatePct:0.5,fundingRatePct:-0.1,fundingIntervalHours:8,holdingHours:24});
+const nLong=negFund.rows.find(r=>r.direction==='long'&&r.mode==='isolated');
+const nShort=negFund.rows.find(r=>r.direction==='short'&&r.mode==='isolated');
+assert.strictEqual(negFund.funding.payer,'shorts');
+assert.strictEqual(nShort.fundingPerIntervalUsdt,1.5,'short pays when funding negative');
+assert.strictEqual(nLong.fundingPerIntervalUsdt,-1.5,'long receives when funding negative');
+assert(Math.abs(nLong.breakEvenPrice-99.7)<1e-9,'break-even shifts down when longs receive');
+assert(nLong.adjustedLiquidationPrice<nLong.liquidationPrice,
+  'receiving long adjusted liquidation moves further away');
+// Lower leverage sanity: $100 margin 20x, 0.01% funding = $0.20/interval.
+const mild=liquidation({wallet:1000,margin:100,leverage:20,entryPrice:50000,
+  fundingRatePct:0.01,holdingHours:8});
+assert.strictEqual(mild.rows[0].fundingPerIntervalUsdt,0.2);
+assert.strictEqual(mild.funding.payments,1);
+// Analyzer funding assessment: context, annualized, drag, EDEN not bullish.
+const {fundingAssessment}=require('../lib/analysis');
+const edenFund=fundingAssessment(-0.0011784,{ret3Pct:-5});
+assert.strictEqual(edenFund.payer,'shorts');
+assert(edenFund.vote<0,'extreme negative funding while falling must not vote bullish');
+assert(Math.abs(edenFund.annualizedPct+129.03)<0.1);
+assert(edenFund.typicalDrag.payerCostPerIntervalUsdt>2);
+const squeezeFund=fundingAssessment(-0.0011784,{ret3Pct:3,pressureVote:0.5});
+assert(squeezeFund.vote>0,'negative funding + price rising = squeeze fuel');
+const crowdedLong=fundingAssessment(0.001,{ret3Pct:2});
+assert.strictEqual(crowdedLong.payer,'longs');
+assert(crowdedLong.vote<0,'extreme positive funding = long crowding risk');
+assert(eden.signals.some(x=>/Funding rate & fee drag/.test(x.name)&&x.vote<0&&x.points<0),
+  'EDEN funding signal bearish with negative points');
+assert(eden.fundingInfo&&eden.fundingInfo.payer==='shorts');
+// Mirrored liquidation/funding code present in both frontends.
+for(const file of ['public/app.js','docs/app.js']){
+  const src=fs.readFileSync(require('path').join(__dirname,'..',file),'utf8');
+  assert(src.includes('fundingTimeline')&&src.includes('liq-funding-rate')
+    &&src.includes('fundingHtml')&&src.includes('fetchLiveMarket'),file+' funding UI');
+  assert(!/Fees\/funding are not included/.test(src),file+' must not claim funding excluded');
+}
+for(const file of ['public/index.html','docs/index.html']){
+  const html=fs.readFileSync(require('path').join(__dirname,'..',file),'utf8');
+  assert(html.includes('liq-funding-rate')&&html.includes('liq-holding-preset'),
+    file+' funding inputs');
+}
+console.log('funding: long pays $1.50/interval at 0.1% on $1,500, 24h $4.50 (45% margin), break-even 100.30, negative funding reversed, EDEN funding vote',edenFund.vote);
+
 console.log('smoke tests passed');

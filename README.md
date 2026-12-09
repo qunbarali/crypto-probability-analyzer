@@ -26,13 +26,21 @@ and cannot alert when fully closed (no push server).
 - **Analyzer** — opens on BTC. Bullish/bearish split bar, price-level
   probability ladder (up levels and down levels, each with % chance), both
   volume types (USDT volume = money traded, and coin volume = number of coins
-  traded), funding rate, and a signal-by-signal breakdown.
+  traded), funding rate with a **Funding fee impact** panel (rate per
+  interval, annualized rate, who pays whom, crowding, and fee drag on a
+  typical $100-margin 20x position), and a signal-by-signal breakdown with
+  explained points.
 - **Signals** — EMA trend, RSI, MACD, recent momentum (last 3 candles
   weighted most, so a pump still inside a 10-candle lookback cannot mask a
   current fall), **buying vs selling pressure** (see below, highest-weighted
-  signal), Bollinger Bands, funding crowding (sign is
-  context-dependent: very negative funding while price falls reads as short
-  pressure, not an automatic squeeze), ADX (+DI/−DI), Stochastic, VWAP
+  signal), Bollinger Bands, funding rate & fee drag (positive funding =
+  longs pay shorts, negative = shorts pay longs; payment = position
+  notional × rate each interval, annualized = rate × 24/interval × 365.
+  Sign is context-dependent: extreme funding alone is not automatically
+  bullish or bearish — very negative funding while price falls on
+  distribution volume reads as short pressure / long exits, not an
+  automatic squeeze; the squeeze read needs price holding/rising with
+  buying pressure), ADX (+DI/−DI), Stochastic, VWAP
   position, OBV money flow, Ichimoku Tenkan/Kijun, RSI divergence,
   candlestick patterns, support/resistance proximity, market regime
   (BTC 24h move + breadth of top-50 coins), and directional
@@ -151,22 +159,46 @@ and cannot alert when fully closed (no push server).
   and confidence. **Estimate only:** order-book depth, sell walls, unlocks,
   news and whole-market moves can make the real volume needed far lower or
   far higher; volume alone does not guarantee any target.
-- **Liquidation Calculator (separate tab)** — futures liquidation estimate
-  for long (up) and short (down), isolated and cross margin side by side.
-  Inputs: coin (live price fetched, manual entry-price override works
-  offline), futures wallet balance (default $100), margin used (default
-  $10), leverage 1–200x (default 150x), direction, margin mode, and
-  maintenance margin rate % (default 0.5%, editable — exchanges/tiers
-  differ). Outputs: position size (margin × leverage), quantity, estimated
-  liquidation price, % move to liquidation, loss at liquidation, remaining
-  wallet, high-leverage warnings, and a PnL table at ±0.5/1/2/5/10% moves
-  capped at liquidation. Formulas: isolated long liquidation ≈
+- **Liquidation Calculator (separate tab, incl. funding fee impact)** —
+  futures liquidation estimate for long (up) and short (down), isolated and
+  cross margin side by side. Inputs: instrument (live price **and live
+  funding rate** fetched, manual overrides work offline), futures wallet
+  balance (default $100), margin used (default $10), leverage 1–200x
+  (default 150x), direction, margin mode, maintenance margin rate %
+  (default 0.5%, editable — exchanges/tiers differ), **funding rate % per
+  interval (live-fetched, editable), funding interval hours (default 8;
+  some instruments fund every 4h or 1h), and holding time (8h / 24h / 3d /
+  7d presets or custom hours)**. Outputs: position size (margin ×
+  leverage), quantity, estimated liquidation price, % move to liquidation,
+  loss at liquidation, remaining wallet, high-leverage warnings, a PnL
+  table at ±0.5/1/2/5/10% moves capped at liquidation (with after-funding
+  PnL columns), and a **Funding fee impact** section: who pays whom
+  (positive funding: longs pay shorts; negative: shorts pay longs),
+  funding payment per interval in USDT, cumulative funding over the
+  holding time, funding as % of margin and % of wallet, break-even price
+  including funding, adjusted liquidation price after funding payments are
+  deducted from isolated margin / cross wallet (funding received moves it
+  further away), a funding-over-time table (1, 3, 9, 21 intervals — 8h /
+  1d / 3d / 7d at an 8h interval), and warnings when funding eats a large
+  share of margin (e.g. $10 margin at 150x = $1,500 position: 0.1% funding
+  = $1.50 per interval = 15% of margin; 24h at that rate = $4.50 = 45% of
+  margin, break-even shifts +0.3%). Formulas: isolated long liquidation ≈
   entry × (1 − 1/leverage + maintenance rate); isolated short ≈
   entry × (1 + 1/leverage − maintenance rate); cross uses the whole wallet
-  as backing (adverse move ≈ wallet/(margin×leverage) − maintenance rate).
-  **Approximation only:** real liquidation uses exchange mark price,
-  maintenance tiers, fees and funding (not included). At 150x isolated,
-  liquidation is typically well under 1% away — extremely risky.
+  as backing (adverse move ≈ wallet/(margin×leverage) − maintenance
+  rate); funding payment per interval = position notional × funding rate
+  (long cost = +notional × rate, short cost = −notional × rate; positive
+  cost = pays, negative = receives); cumulative = per-interval × payments;
+  break-even ≈ entry × (1 + rate × payments); adjusted liquidation
+  re-applies the liquidation formula with backing reduced by funding paid
+  (increased by funding received). **Assumptions:** current funding rate
+  held constant, one payment at the end of each interval held — in reality
+  the rate is reset every interval and can shrink, grow or flip sign,
+  payment depends on holding through the funding timestamp, exchanges use
+  mark price and differ in interval/caps, and trading fees are excluded
+  separately. Funding received is not guaranteed income. **Approximation
+  only.** At 150x isolated, liquidation is typically well under 1% away —
+  extremely risky.
 - **All Instruments** — Binance spot USDT pairs plus USDT perpetuals (see
   data sources below), live price, 24h change, both volume types,
   COIN / TOKEN / STOCK-TradeFi type badges plus PERP/SPOT badges, sorted by
@@ -310,8 +342,9 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 - **Volume-for-target and liquidation figures are estimates.** The volume
   model is fitted to the coin's own past price/volume days; thin data gives
   low confidence, and real order-book depth can change the answer
-  completely. Liquidation prices ignore fees, funding, mark-price and
-  maintenance-tier differences between exchanges.
+  completely. Liquidation prices include estimated funding impact at the
+  current rate held constant, but ignore trading fees, funding-rate
+  changes, mark-price and maintenance-tier differences between exchanges.
 - No trading, no orders, no account connection. This tool only reads public
   market data.
 

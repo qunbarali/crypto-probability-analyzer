@@ -46,10 +46,10 @@ Analysis only, demo trading only, not financial advice.</p></header>
 </section>
 <section id="tab-liquidation" hidden>
   <h2>Liquidation Calculator — futures long / short</h2>
-  <p class="sub">Example: $100 futures wallet, $10 margin, 150x leverage. The tool uses the instrument's live price (or your manual entry price), wallet size, margin and leverage to estimate the liquidation price for <b>both up (long) and down (short)</b> trades, in isolated and cross margin. <b>Approximation only</b> — real liquidation depends on exchange mark price, maintenance-margin tiers, fees and funding (not included). Exchanges differ, so the maintenance rate is editable. High leverage is extremely risky: at 150x isolated, liquidation can be less than 1% away. Demo/analysis only, not financial advice.</p>
+  <p class="sub">Example: $100 futures wallet, $10 margin, 150x leverage. The tool uses the instrument's live price (or your manual entry price), wallet size, margin and leverage to estimate the liquidation price for <b>both up (long) and down (short)</b> trades, in isolated and cross margin. <b>Approximation only</b> — real liquidation depends on exchange mark price and maintenance-margin tiers; trading fees are excluded, but <b>funding fee impact is included</b> below at the current rate held constant. Exchanges differ, so the maintenance rate, funding rate, funding interval and holding time are editable. High leverage is extremely risky: at 150x isolated, liquidation can be less than 1% away. Demo/analysis only, not financial advice.</p>
   <form id="liq-form" class="calc-form">
     <label>Instrument <input id="liq-symbol" value="BTC" aria-label="Instrument symbol"></label>
-    <button type="button" id="liq-fetch">Fetch live price</button>
+    <button type="button" id="liq-fetch">Fetch live price + funding</button>
     <label>Entry price (USDT, manual override) <input id="liq-entry" type="number" step="any" min="0" placeholder="Live BTC price loads automatically"></label>
     <label>Futures wallet balance ($) <input id="liq-wallet" type="number" step="any" min="0" value="100"></label>
     <label>Margin used ($) <input id="liq-margin" type="number" step="any" min="0" value="10"></label>
@@ -57,6 +57,10 @@ Analysis only, demo trading only, not financial advice.</p></header>
     <label>Direction <select id="liq-direction"><option value="long">Long (up)</option><option value="short">Short (down)</option></select></label>
     <label>Margin mode <select id="liq-mode"><option value="isolated">Isolated</option><option value="cross">Cross</option></select></label>
     <label>Maintenance margin rate (%) <input id="liq-maintenance" type="number" step="any" min="0" value="0.5"></label>
+    <label>Funding rate (% per interval, live-fetched, editable) <input id="liq-funding-rate" type="number" step="any" value="0.01"></label>
+    <label>Funding interval (hours) <input id="liq-funding-interval" type="number" step="any" min="0.25" max="24" value="8"></label>
+    <label>Holding time <select id="liq-holding-preset"><option value="8">8 hours</option><option value="24" selected>24 hours (1 day)</option><option value="72">3 days</option><option value="168">7 days</option><option value="custom">Custom hours…</option></select></label>
+    <label>Holding time (hours, custom) <input id="liq-holding-hours" type="number" step="any" min="0" value="24"></label>
     <button type="submit">Calculate liquidation</button>
   </form>
   <p id="liq-price-status" class="sub"></p>
