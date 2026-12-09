@@ -68,8 +68,8 @@ assert(eden.bullish<eden.scoreBreakdown.bullishBeforeGuardrail,
 assert(eden.shortTerm.bullish<50,'EDEN-like short-term must be bearish, got '+eden.shortTerm.bullish);
 assert(/reversal risk/i.test(eden.reversalRisk.message));
 assert(eden.signals.some(x=>x.name==='Reversal / exhaustion guardrail'&&x.vote<0));
-assert(eden.signals.some(x=>/Volume direction/.test(x.name)&&x.vote<0),
-  'rising volume on down moves must vote bearish');
+assert(eden.signals.some(x=>/Buying vs selling pressure/.test(x.name)&&x.vote<0&&x.points<0),
+  'selling-pressure volume must vote bearish with negative points');
 // Healthy steady uptrend still scores bullish, no guardrail.
 const healthy=[];let hp=100;
 for(let i=0;i<200;i++){const o=hp;hp*=1.004;
@@ -87,4 +87,44 @@ console.log('EDEN-like bullish',eden.bullish,'(before guardrail',
   eden.scoreBreakdown.bullishBeforeGuardrail+', short-term',eden.shortTerm.bullish+
   ', trend',eden.trend.bullish+') healthy',hr.bullish,'flat',fr.bullish);
 
+
+// --- Buying vs selling pressure ---
+const {pressureAnalysis}=require('../lib/pressure');
+// EDEN distribution: selling pressure dominant.
+assert(eden.pressure.dominant==='selling','EDEN pressure must be selling, got '+eden.pressure.verdict);
+assert(eden.pressure.sellingPct>=60,'EDEN selling % >=60, got '+eden.pressure.sellingPct);
+assert(eden.pressure.vote<0&&eden.pressure.cvdDirection.includes('falling'));
+assert(eden.pressure.recent5.sellUsdt>eden.pressure.recent5.buyUsdt);
+assert(eden.pressure.recent5.sellCoinEst>eden.pressure.recent5.buyCoinEst);
+assert(eden.bullish<=(eden.scoreBreakdown.pressureCapApplied??95));
+// Strong buying: up candles closing near highs on rising volume.
+const buyCandles=[];let bp=100;
+for(let i=0;i<120;i++){const o=bp;bp*=1.006;
+  buyCandles.push({t:i,o,h:bp*1.001,l:o*0.999,c:bp,volume:1000+i*20,quoteVolume:(1000+i*20)*bp});}
+const buyP=pressureAnalysis(buyCandles);
+assert(buyP.dominant==='buying'&&buyP.buyingPct>=65,'strong buying, got '+buyP.verdict);
+assert(buyP.vote>0.4&&buyP.confirmation==='bullish'&&buyP.cvdDirection.includes('rising'));
+const buyR=analyzeCandles(buyCandles,{change24h:10,high24h:bp*1.001});
+assert(buyR.bullish>=65&&buyR.pressure.buyingPct>=65);
+// Absorption: heavy volume, long lower wicks, price holds -> buyers absorbing sells.
+const absCandles=[];
+for(let i=0;i<100;i++)absCandles.push({t:i,o:100,h:100.5,l:99.5,c:100,volume:1000,quoteVolume:100000});
+for(let i=0;i<5;i++)absCandles.push({t:100+i,o:100,h:100.6,l:96,c:100.3,volume:4000,quoteVolume:400000});
+const absP=pressureAnalysis(absCandles);
+assert(absP.buyAbsorption,'absorption must be flagged, got '+JSON.stringify(absP));
+assert(absP.vote>0,'buy absorption votes bullish');
+// Divergence: price rises but closes near lows on heavy volume = weakening.
+const divCandles=[];
+for(let i=0;i<100;i++)divCandles.push({t:i,o:100,h:100.5,l:99.5,c:100,volume:1000,quoteVolume:100000});
+let dp=100;
+for(let i=0;i<5;i++){const o=dp;dp*=1.01;
+  divCandles.push({t:100+i,o,h:dp*1.03,l:o*0.999,c:dp,volume:3000,quoteVolume:300000});}
+const divP=pressureAnalysis(divCandles);
+assert(divP.sellingPct>50,'divergence selling pressure, got '+divP.verdict);
+// Real taker blend: taker buying 80% lifts recent buying %.
+const takerP=pressureAnalysis(buyCandles,{takerBuyingPct:80,takerRatio:4});
+assert(takerP.takerBuyingPct===80&&!takerP.isEstimate&&/taker/.test(takerP.method));
+console.log('pressure: EDEN selling',eden.pressure.sellingPct+'% vote',eden.pressure.vote,
+  '| strong buying',buyP.buyingPct+'% vote',buyP.vote,
+  '| absorption vote',absP.vote,'| divergence selling',divP.sellingPct+'%');
 console.log('smoke tests passed');

@@ -20,6 +20,28 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   ['analyzer','levels','scan','revival','deep','liquidation','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
   if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
+
+// Buying vs selling pressure gauge + per-timeframe split.
+function pressureHtml(p,byTf,symbol){
+  if(!p)return '';
+  const rows=byTf?Object.entries(byTf).filter(([,v])=>v).map(([t,v])=>
+    `<tr><td>${esc(t)}</td><td class="pos">Buying ${v.buyingPct}%</td><td class="neg">Selling ${v.sellingPct}%</td><td>${esc(v.cvdDirection)}</td><td>${v.buySellRatio??'—'}</td><td>${esc(v.verdict)}</td></tr>`).join(''):'';
+  return `<h3>Buying pressure vs selling pressure — is volume pushing price up or down?</h3>
+  <div class="bar"><div class="bull" style="width:${p.buyingPct}%">Buying ${p.buyingPct}%</div><div class="bear" style="width:${p.sellingPct}%">Selling ${p.sellingPct}%</div></div>
+  <p><b>${esc(p.verdict)}</b><br>
+  Last 5 candles: buying volume <b>${money(p.recent5.buyUsdt)}</b> vs selling <b>${money(p.recent5.sellUsdt)}</b> USDT ·
+  est. coin volume buying <b>${Number(p.recent5.buyCoinEst).toLocaleString()} ${esc(symbol||'')}</b> vs selling <b>${Number(p.recent5.sellCoinEst).toLocaleString()} ${esc(symbol||'')}</b> ·
+  Buy/sell ratio <b>${p.buySellRatio??'—'}</b> · CVD <b>${esc(p.cvdDirection)}</b> ·
+  Pressure shift <b>${p.pressureShiftPct>=0?'+':''}${p.pressureShiftPct} pts</b> vs prior 15 candles ·
+  Volume <b>${p.volumeMultipleRecent}×</b> earlier average${p.climaxVolume?' · <b>climax volume</b>':''}
+  ${p.buyAbsorption?' · <b>Buy absorption</b> (sells absorbed, price holding)':''}
+  ${p.sellAbsorption?' · <b>Sell absorption</b> (buys absorbed, price cannot rise)':''}
+  ${p.divergence!=='none'?` · <b>${esc(p.divergence)} pressure divergence</b>`:''}
+  ${p.takerBuyingPct!=null?` · Real taker buying <b>${p.takerBuyingPct}%</b> (Gate.io taker long/short ratio ${p.takerRatio})`:''}</p>
+  ${rows?`<table><tr><th>Timeframe</th><th>Buying</th><th>Selling</th><th>CVD</th><th>Buy/sell</th><th>Verdict</th></tr>${rows}</table>`:''}
+  <p class="sub">Method: ${esc(p.method)}. Buying dominating + price rising = accumulation; selling dominating + price falling = distribution; price up with selling pressure = weakening, price down with buying pressure = absorption / possible bounce. This pressure is the highest-weighted signal in the probability, with a selling-pressure cap so a top gainer under distribution cannot read strongly bullish.</p>`;
+}
+
 // Analyzer
 let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];recent=recent.filter(s=>validSym(s)).slice(0,10);if(!recent.length)recent=['BTC'];
 function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</button>`).join('');}
@@ -37,6 +59,7 @@ async function analyze(sym){const seq=++analyzeSeq;
     <div class="bar"><div class="bull" style="width:${d.bullish}%">Bullish ${d.bullish}%</div><div class="bear" style="width:${d.bearish}%">Bearish ${d.bearish}%</div></div>
     ${d.reversalRisk&&d.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(d.reversalRisk.message)}</div>`:''}
     ${d.shortTerm&&d.trend?`<p><b>Short-term (15m/1h): Bullish ${d.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${d.trend.bullish}%</b><br><span class="sub">${esc(d.shortTerm.basis)} · ${esc(d.trend.basis)}</span></p>`:''}
+    ${pressureHtml(d.pressure,d.pressureByTimeframe,d.symbol)}
     ${d.scoreBreakdown?`<p class="sub">Why this %: signal score before guardrail ${d.scoreBreakdown.bullishBeforeGuardrail}%${d.scoreBreakdown.guardrailPenaltyPoints?`, exhaustion penalty −${d.scoreBreakdown.guardrailPenaltyPoints} points, bullish cap ${d.scoreBreakdown.bullishCapApplied}%`:''} → final ${d.scoreBreakdown.finalBullish}%. ${esc(d.scoreBreakdown.explanation)}</p>`:''}
     <p>24h change: <b class="${m.change24h>=0?'pos':'neg'}">${m.change24h==null?'—':m.change24h.toFixed(2)+'%'}</b> ·
     USDT volume (money): <b>${money(m.usdtVolume)}</b> · Coin volume: <b>${m.coinVolume==null?'—':Number(m.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${esc(d.symbol)}</b> ·
@@ -45,8 +68,8 @@ async function analyze(sym){const seq=++analyzeSeq;
     Timeframes: ${Object.entries(d.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · ')}</p>
     <div class="grid"><div><h3>Bullish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderUp,'pos')}</table></div>
     <div><h3>Bearish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderDown,'neg')}</table></div></div>
-    <h3>Signals (${d.signals.length})</h3><table><tr><th>Signal</th><th>Lean</th><th>Detail</th></tr>
-    ${d.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
+    <h3>Signals (${d.signals.length})</h3><table><tr><th>Signal</th><th>Lean</th><th>Points</th><th>Detail</th></tr>
+    ${d.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${s.points!=null?(s.points>=0?'+':'')+s.points:'—'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
     <p class="sub">${esc(d.disclaimer)}</p>`;
   }catch(e){if(seq===analyzeSeq)$('#result').innerHTML='Error: '+esc(e.message)+' <button onclick="analyze()">Retry</button>';}
 }
@@ -134,6 +157,7 @@ function renderDeep(d){
   ${bar('Evidence-based probability (technical + volume + funding + market context)',e.bullishPct)}
   ${e.reversalRisk&&e.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(e.reversalRisk.message)}</div>`:''}
   ${e.shortTerm&&e.trend?`<p><b>Short-term (15m/1h): Bullish ${e.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${e.trend.bullish}%</b><br><span class="sub">${esc(e.shortTerm.basis)} · ${esc(e.trend.basis)}</span></p>`:''}
+  ${e.pressure?pressureHtml(e.pressure['15m']||e.pressure['4h'],e.pressure.byTimeframe,d.symbol):''}
   ${bar('Combined view — 90% evidence + 10% astrological lean (experimental)',d.combined.bullishPct)}
   <p class="sub">${esc(d.combined.formula)}</p>
   <p>Invalidation level: <b>${fmt(d.invalidationLevel)}</b> — ${esc(d.invalidationNote)}</p>
@@ -149,8 +173,8 @@ function renderDeep(d){
   <p>Base 16-signal bullish: <b>${e.baseSignalBullishPct}%</b> · Timeframes: ${e.timeframes?Object.entries(e.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · '):'—'}</p>
   <table><tr><th>Adjustment</th><th>Points</th><th>Reason</th></tr>
   ${e.adjustments.map(x=>`<tr><td>Evidence adjustment</td><td>${x.points>=0?'+':''}${x.points}</td><td>${esc(x.text)}</td></tr>`).join('')||'<tr><td colspan="3">None</td></tr>'}</table>
-  <table><tr><th>Signal</th><th>Lean</th><th>Detail</th></tr>
-  ${e.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
+  <table><tr><th>Signal</th><th>Lean</th><th>Points</th><th>Detail</th></tr>
+  ${e.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${s.points!=null?(s.points>=0?'+':'')+s.points:'—'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
   <div class="grid">
   <div><h4>Fibonacci (90d swing ${fmt(m.fibonacci.swingLow)} → ${fmt(m.fibonacci.swingHigh)}, ${m.fibonacci.uptrend?'low first':'high first'})</h4>
   <table><tr><th>Retracement</th><th>Price</th></tr>${m.fibonacci.retracements.map(r=>`<tr><td>${r.ratio}</td><td>${fmt(r.price)}</td></tr>`).join('')}</table>

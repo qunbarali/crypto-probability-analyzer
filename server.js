@@ -88,20 +88,46 @@ async function candles(symbol,interval,limit=200){
   return{source:'Gate.io spot',candles:rows.map(r=>({t:+r[0],quoteVolume:+r[1],c:+r[2],h:+r[3],l:+r[4],o:+r[5],volume:+r[6]})).filter(c=>c.c>0)};
   });
 }
+
+// Real taker pressure: Gate.io contract_stats lsr_taker = taker long/short
+// ratio per interval (tested 9 Dec 2026: HTTP 200, CORS * for github.io).
+// Converted to taker buying % = ratio/(1+ratio). Blended 35% into the
+// candle-based pressure estimate; unavailable -> estimate only, labelled.
+async function takerPressure(symbol){
+  try{return await cached('taker-'+symbol,60000,async()=>{
+    const entries=await Promise.all(['15m','1h','4h','1d'].map(async t=>{
+      try{const rows=await getJSON(`${GATE}/futures/usdt/contract_stats?contract=${symbol}_USDT&interval=${t}&limit=6`);
+        const valid=(Array.isArray(rows)?rows:[]).map(r=>+r.lsr_taker).filter(x=>isFinite(x)&&x>0);
+        if(!valid.length)return[t,null];
+        let num=0,den=0;valid.forEach((x,i)=>{const w=i+1;num+=x*w;den+=w;});
+        const ratio=num/den;
+        return[t,{takerRatio:+ratio.toFixed(3),
+          takerBuyingPct:+(ratio/(1+ratio)*100).toFixed(1),samples:valid.length}];
+      }catch(e){return[t,null];}}));
+    const out=Object.fromEntries(entries);
+    if(!Object.values(out).some(Boolean))return null;
+    return{...out,source:'Gate.io contract_stats lsr_taker (real taker long/short ratio, recent intervals weighted most)'};
+  });}catch(e){return null;}
+}
+
 async function analyze(symbol,tf='4h'){
   const coins=await allCoins().catch(()=>[]);const meta=coins.find(c=>c.symbol===symbol)||null;
   const market=marketContext(coins);
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
     high24h:meta?meta.high24h:null,market};
-  const [main,...tfData]=await Promise.all([candles(symbol,tf),
+  const [main,taker,...tfData]=await Promise.all([candles(symbol,tf),takerPressure(symbol),
     ...['15m','1h','4h','1d'].map(t=>t===tf?Promise.resolve(null):candles(symbol,t,150).catch(()=>null))]);
   const timeframes={};const mtf=[];
   ['15m','1h','4h','1d'].forEach((t,i)=>{const d=t===tf?main:tfData[i];if(!d)return;
-    try{const r=analyzeCandles(d.candles,ctx);
-      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
+    try{const r=analyzeCandles(d.candles,{...ctx,
+        takerBuyingPct:taker&&taker[t]?taker[t].takerBuyingPct:null,
+        takerRatio:taker&&taker[t]?taker[t].takerRatio:null});
+      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk,pressure:r.pressure};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
   // MTF agreement is scored inside analyzeCandles (it used to be appended
   // after scoring, so it never affected the bullish %).
-  const result=analyzeCandles(main.candles,{...ctx,mtf});
+  const result=analyzeCandles(main.candles,{...ctx,mtf,
+    takerBuyingPct:taker&&taker[tf]?taker[tf].takerBuyingPct:null,
+    takerRatio:taker&&taker[tf]?taker[tf].takerRatio:null});
   // Short-term (15m/1h) vs trend (4h/1d) split from the timeframe reads.
   const wAvg=pairs=>{let n=0,d=0;for(const [v,w] of pairs)if(v!=null){n+=v*w;d+=w;}return d?Math.round(n/d):null;};
   const shortBullish=wAvg([[timeframes['15m']?.bullish,0.6],[timeframes['1h']?.bullish,0.4]]);
@@ -111,6 +137,8 @@ async function analyze(symbol,tf='4h'){
   if(trendBullish!=null)result.trend={bullish:trendBullish,bearish:100-trendBullish,
     basis:'4h (55%) + 1d (45%) bullish % — lagging trend read'};
   return{symbol,timeframe:tf,source:main.source,meta,market,...result,timeframes,
+    pressureByTimeframe:Object.fromEntries(Object.entries(timeframes).map(([t,v])=>[t,v.pressure||null])),
+    takerPressure:taker,
     disclaimer:'Indicator-based estimate only. Analysis only, demo trading only, not financial advice.'};
 }
 async function scanPool(n=36){const coins=await allCoins();const top=coins.slice(0,n);
@@ -123,12 +151,13 @@ async function marketScan(){const pool=await scanPool(36);
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',150);
     const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h,market});
     const reasons=[...(r.reversalRisk.triggered?[r.reversalRisk.message]:[]),
-      ...r.signals.filter(s=>Math.abs(s.vote)>=0.5).slice(0,4).map(s=>s.detail)];
+      ...(r.pressure&&r.pressure.dominant!=='balanced'?[r.pressure.verdict]:[]),
+      ...r.signals.filter(s=>Math.abs(s.vote)>=0.5&&!/Buying vs selling/.test(s.name)).slice(0,4).map(s=>s.detail)];
     return{symbol:c.symbol,price:c.price,change24h:c.change24h,usdtVolume:c.usdtVolume,coinVolume:c.coinVolume,
       funding:c.funding,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,reasons,
-      reversalRisk:r.reversalRisk,shortTerm:r.shortTerm,trend:r.trend};});
-  const buying=rows.filter(r=>r.bullish>=58&&!r.reversalRisk.triggered).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
-  const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)||r.reversalRisk.triggered).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
+      reversalRisk:r.reversalRisk,shortTerm:r.shortTerm,trend:r.trend,pressure:r.pressure};});
+  const buying=rows.filter(r=>r.bullish>=58&&!r.reversalRisk.triggered&&!(r.pressure&&r.pressure.sellingPct>=58)).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
+  const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)||r.reversalRisk.triggered||(r.pressure&&r.pressure.sellingPct>=65)).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
   return{buying,selling,scanned:rows.length,note:'Live 4h scan of most-traded coins and biggest movers, with top-gainer exhaustion guardrail (coins falling from their high on distribution volume are excluded from Buying and shown under Selling pressure). Estimates only, not financial advice.'};}
 async function levelWatch(watchSymbols=[]){const pool=await scanPool(36);
   if(watchSymbols.length){const coins=await allCoins();
@@ -233,25 +262,27 @@ async function resolveSymbol(raw){
 async function deep(rawSymbol){
   const {symbol,coins,resolvedFrom}=await resolveSymbol(rawSymbol);
   const meta=coins.find(c=>c.symbol===symbol)||null;
-  const [main,daily,hourly,candles15m,btcDaily,fund,oi,global]=await Promise.all([
+  const [main,daily,hourly,candles15m,btcDaily,fund,oi,global,taker]=await Promise.all([
     candles(symbol,'4h',200),
     candles(symbol,'1d',1000).catch(()=>candles(symbol,'1d',200)),
     candles(symbol,'1h',100).catch(()=>null),
     candles(symbol,'15m',150).catch(()=>null),
     symbol==='BTC'?null:candles('BTC','1d',200).catch(()=>null),
-    fundamentals(symbol),openInterest(symbol),marketGlobal(symbol)]);
+    fundamentals(symbol),openInterest(symbol),marketGlobal(symbol),takerPressure(symbol)]);
   const market=marketContext(coins);
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
     high24h:meta?meta.high24h:null,market};
   const timeframes={};
   await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{
     const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:t==='15m'&&candles15m?candles15m:await candles(symbol,t,150);
-    const r=analyzeCandles(d.candles,ctx);
-    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk};}catch(e){}}));
+    const r=analyzeCandles(d.candles,{...ctx,
+      takerBuyingPct:taker&&taker[t]?taker[t].takerBuyingPct:null,
+      takerRatio:taker&&taker[t]?taker[t].takerRatio:null});
+    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk,pressure:r.pressure};}catch(e){}}));
   const result=deepAnalysis({symbol,meta,candles4h:main.candles,daily:daily.candles,
     hourly:hourly?hourly.candles:null,candles15m:candles15m?candles15m.candles:null,
     btcDaily:btcDaily?btcDaily.candles:daily.candles,market,marketGlobal:global,
-    timeframes,fundamentals:fund,openInterest:oi,now:new Date()});
+    timeframes,fundamentals:fund,openInterest:oi,takerPressure:taker,now:new Date()});
   return{...result,source:main.source,resolvedFrom:resolvedFrom||null};
 }
 

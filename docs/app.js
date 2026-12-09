@@ -23,8 +23,158 @@ function candlePattern(candles){const c=last(candles),p=candles[candles.length-2
 function strongLevels(candles){const a=atr(candles)||last(candles).c*0.01;const pts=[];for(let i=2;i<candles.length-2;i++){const c=candles[i];if(c.h>=candles[i-1].h&&c.h>=candles[i+1].h&&c.h>=candles[i-2].h&&c.h>=candles[i+2].h)pts.push({price:c.h,type:'resistance',i});if(c.l<=candles[i-1].l&&c.l<=candles[i+1].l&&c.l<=candles[i-2].l&&c.l<=candles[i+2].l)pts.push({price:c.l,type:'support',i});}const clusters=[];for(const pt of pts){const cl=clusters.find(x=>x.type===pt.type&&Math.abs(x.price-pt.price)<=0.5*a);if(cl){if(pt.i-cl.lastI>=3){cl.touches++;cl.lastI=pt.i;cl.price=(cl.price*(cl.touches-1)+pt.price)/cl.touches;}}else clusters.push({price:pt.price,type:pt.type,touches:1,lastI:pt.i});}return clusters.filter(x=>x.touches>=2).map(({price,type,touches})=>({price,type,touches})).sort((x,y)=>x.price-y.price);}
 const I={avg,emaSeries,last,rsi,atr,macd,bollinger,stochastic,adx,vwap,obv,ichimoku,divergence,candlePattern,strongLevels};
 
-// ---- Analysis (ported from lib/analysis.js) ----
+// ---- Buying vs selling pressure (ported from lib/pressure.js) ----
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+/* Buying-pressure vs selling-pressure volume analysis.
+ *
+ * Is the volume pushing price up (buyers aggressive / absorbing sells) or
+ * pushing it down (sellers aggressive / distributing into bids)? That is
+ * used to assume the possible next move, not volume alone.
+ *
+ * Method (transparent candle proxy, per candle):
+ *   close-location value CLV = ((close-low) - (high-close)) / (high-low)
+ *     close near high -> +1 (buyers won the candle), near low -> -1.
+ *   body share: up body -> 0.5 + 0.5*|body|/range, down body -> 0.5 - ...
+ *   estimated buy share of that candle's volume = 0.6*CLV-share + 0.4*body-share
+ *     (long upper wick / rejection lowers it, long lower wick raises it)
+ * Summed over the last 20 candles (and last 5 vs prior 15) this gives
+ * estimated buying vs selling USDT volume, estimated coin volume, signed
+ * delta and cumulative volume delta (CVD) direction.
+ *
+ * When a real taker long/short ratio is supplied (Gate.io contract_stats
+ * lsr_taker, tested CORS * 9 Dec 2026), the recent buying % is blended
+ * 65% candle proxy + 35% real taker share and labelled as such. Without it
+ * the split is a candle-based ESTIMATE, not real taker order flow — public
+ * candle APIs do not report who was taker on each trade for these markets.
+ * Binance spot klines do carry taker-buy volume, but the tool's candles are
+ * Gate.io perpetuals (Binance futures API geo-blocked), so mixing spot taker
+ * volume into perp scoring would compare different markets. */
+const r1=x=>+x.toFixed(1),r2=x=>+x.toFixed(2);
+
+function candleBuyShare(c){
+  const range=c.h-c.l;
+  if(!(range>0))return c.c>c.o?0.75:c.c<c.o?0.25:0.5;
+  const clv=((c.c-c.l)-(c.h-c.c))/range; // -1..+1
+  const locShare=(clamp(clv,-1,1)+1)/2;
+  const bodyRatio=Math.abs(c.c-c.o)/range;
+  const bodyShare=c.c>c.o?0.5+0.5*bodyRatio:c.c<c.o?0.5-0.5*bodyRatio:0.5;
+  return clamp(0.6*locShare+0.4*bodyShare,0.02,0.98);
+}
+function splitWindow(candles){
+  let buyQ=0,sellQ=0,buyCoin=0,sellCoin=0,totalQ=0;
+  let lowerWickQ=0,upperWickQ=0,downBodyQ=0,upBodyQ=0,closeLocQ=0;
+  for(const c of candles){
+    const qv=c.quoteVolume||c.volume*c.c;
+    const tp=(c.h+c.l+c.c)/3;
+    const coin=tp>0?qv/tp:0; // estimated coin volume from USDT volume
+    const share=candleBuyShare(c);
+    buyQ+=qv*share;sellQ+=qv*(1-share);
+    buyCoin+=coin*share;sellCoin+=coin*(1-share);
+    totalQ+=qv;
+    const range=c.h-c.l||1e-12;
+    lowerWickQ+=qv*(Math.min(c.c,c.o)-c.l)/range;
+    upperWickQ+=qv*(c.h-Math.max(c.c,c.o))/range;
+    closeLocQ+=qv*clamp((c.c-c.l)/range,0,1);
+    if(c.c<c.o)downBodyQ+=qv;else if(c.c>c.o)upBodyQ+=qv;
+  }
+  const buyingPct=totalQ?buyQ/totalQ*100:50;
+  return{buyingPct,sellingPct:100-buyingPct,
+    buyUsdt:Math.round(buyQ),sellUsdt:Math.round(sellQ),
+    totalUsdt:Math.round(totalQ),
+    buyCoinEst:Math.round(buyCoin),sellCoinEst:Math.round(sellCoin),
+    deltaUsdt:Math.round(buyQ-sellQ),
+    buySellRatio:sellQ>0?r2(buyQ/sellQ):null,
+    lowerWickSharePct:totalQ?r1(lowerWickQ/totalQ*100):0,
+    upperWickSharePct:totalQ?r1(upperWickQ/totalQ*100):0,
+    downBodyVolumeSharePct:totalQ?r1(downBodyQ/totalQ*100):0,
+    upBodyVolumeSharePct:totalQ?r1(upBodyQ/totalQ*100):0,
+    volumeWeightedCloseLocationPct:totalQ?r1(closeLocQ/totalQ*100):50};
+}
+function pressureAnalysis(candles,opts={}){
+  candles=(candles||[]).filter(c=>c&&isFinite(c.c)&&c.c>0&&isFinite(c.h)&&isFinite(c.l));
+  if(candles.length<10)return null;
+  const win=candles.slice(-20);
+  const recent=candles.slice(-5),prior=candles.slice(-20,-5);
+  const w20=splitWindow(win),w5=splitWindow(recent),wPrior=splitWindow(prior);
+  const closes=candles.map(c=>c.c),price=closes[closes.length-1];
+  const ret=n=>closes.length>n?(price/closes[closes.length-1-n]-1)*100:0;
+  const ret3=ret(3),ret5=ret(5);
+  // Cumulative volume delta over the window + recent slope.
+  let cvd=0;const cvdSeries=[];
+  for(const c of win){const qv=c.quoteVolume||c.volume*c.c;
+    cvd+=qv*(2*candleBuyShare(c)-1);cvdSeries.push(Math.round(cvd));}
+  const cvdSlopePct=w5.totalUsdt?w5.deltaUsdt/w5.totalUsdt*100:0;
+  const cvdDirection=cvdSlopePct>10?'rising (net buying)':cvdSlopePct<-10?'falling (net selling)':'flat';
+  const qvAll=candles.map(c=>c.quoteVolume||c.volume*c.c);
+  const volMult5=avg(qvAll.slice(-5))/(avg(qvAll.slice(-25,-5))||avg(qvAll.slice(-5))||1);
+  const lastVol=qvAll[qvAll.length-1];
+  const climaxVolume=lastVol>=(avg(qvAll.slice(-21,-1))||Infinity)*2.5;
+  const shiftPct=w5.buyingPct-wPrior.buyingPct;
+  // Real taker confirmation (Gate.io lsr_taker) blended when supplied.
+  const takerBuyingPct=(opts.takerBuyingPct!=null&&isFinite(opts.takerBuyingPct))
+    ?clamp(opts.takerBuyingPct,0,100):null;
+  const recentBuyingPct=takerBuyingPct!=null
+    ?0.65*w5.buyingPct+0.35*takerBuyingPct:w5.buyingPct;
+  const recentSellingPct=100-recentBuyingPct;
+  // Absorption: heavy volume, little price progress, wicks show the other
+  // side absorbing. Buy absorption = sells hit but price holds / long lower
+  // wicks. Sell absorption = buys hit but price cannot rise / upper wicks.
+  const buyAbsorption=volMult5>=1.4&&ret5>=-1.5&&
+    (w5.lowerWickSharePct>=30||(w5.downBodyVolumeSharePct>=40&&w5.volumeWeightedCloseLocationPct>=55));
+  const sellAbsorption=volMult5>=1.4&&ret5<=1.5&&
+    (w5.upperWickSharePct>=30||(w5.upBodyVolumeSharePct>=40&&w5.volumeWeightedCloseLocationPct<=45));
+  const divergence=(ret5>0.5&&recentBuyingPct<45)?'bearish'
+    :(ret5<-0.5&&recentBuyingPct>55)?'bullish':'none';
+  const confirmation=(ret5>0.5&&recentBuyingPct>=55)?'bullish'
+    :(ret5<-0.5&&recentBuyingPct<=45)?'bearish':'none';
+  // Vote -1 (selling pressure) .. +1 (buying pressure).
+  let vote=((recentBuyingPct-50)/50)*0.55+((w20.buyingPct-50)/50)*0.25
+    +clamp(shiftPct/40,-1,1)*0.20;
+  if(confirmation!=='none')vote*=1.15;
+  if(divergence==='bearish')vote-=0.25;       // price up, selling pressure rising: weakening
+  if(divergence==='bullish')vote+=0.25;       // price down, buying pressure rising: absorption / possible bounce
+  if(buyAbsorption&&!sellAbsorption)vote+=0.2;
+  if(sellAbsorption&&!buyAbsorption)vote-=0.2;
+  vote=clamp(vote,-1,1);
+  // Hard cap: dominant selling pressure while price falls cannot read
+  // strongly bullish, whatever lagging trend signals say (EDEN lesson).
+  let bullishCap=95;
+  if(recentSellingPct>=75&&ret3<0)bullishCap=52;
+  else if(recentSellingPct>=65&&ret3<0)bullishCap=60;
+  const dominant=recentBuyingPct>=58?'buying':recentBuyingPct<=42?'selling':'balanced';
+  const verdict=dominant==='buying'
+      ?`Buying pressure ${r1(recentBuyingPct)}% — ${confirmation==='bullish'?'accumulation confirming the rise':divergence==='bullish'?'buyers absorbing the fall, possible bounce':'buyers dominating recent volume'}`
+    :dominant==='selling'
+      ?`Selling pressure ${r1(recentSellingPct)}% — ${confirmation==='bearish'?'distribution confirming the fall':divergence==='bearish'?'sellers distributing into the rise, move weakening':'sellers dominating recent volume'}`
+      :`Balanced pressure — buying ${r1(recentBuyingPct)}% / selling ${r1(recentSellingPct)}%, no dominant side`;
+  return{
+    method:takerBuyingPct!=null
+      ?'Candle-based buy/sell split (close location + body/wicks) blended 65/35 with real Gate.io taker long/short ratio (contract_stats lsr_taker)'
+      :'Candle-based estimate (close location in range + body/wick share per candle) — not real taker order flow',
+    isEstimate:takerBuyingPct==null,
+    takerBuyingPct:takerBuyingPct!=null?r1(takerBuyingPct):null,
+    takerRatio:opts.takerRatio!=null?r2(opts.takerRatio):null,
+    buyingPct:r1(recentBuyingPct),sellingPct:r1(recentSellingPct),
+    proxyBuyingPctRecent:r1(w5.buyingPct),
+    buyingPct20:r1(w20.buyingPct),sellingPct20:r1(w20.sellingPct),
+    buyingPctPrior:r1(wPrior.buyingPct),pressureShiftPct:r1(shiftPct),
+    buySellRatio:w5.buySellRatio,
+    recent5:{buyUsdt:w5.buyUsdt,sellUsdt:w5.sellUsdt,totalUsdt:w5.totalUsdt,
+      buyCoinEst:w5.buyCoinEst,sellCoinEst:w5.sellCoinEst,deltaUsdt:w5.deltaUsdt},
+    window20:{buyUsdt:w20.buyUsdt,sellUsdt:w20.sellUsdt,totalUsdt:w20.totalUsdt,
+      buyCoinEst:w20.buyCoinEst,sellCoinEst:w20.sellCoinEst,deltaUsdt:w20.deltaUsdt},
+    cvdUsdt:Math.round(cvd),cvdDirection,cvdSlopePct:r1(cvdSlopePct),
+    volumeMultipleRecent:r2(volMult5),climaxVolume,
+    lowerWickSharePct:w5.lowerWickSharePct,upperWickSharePct:w5.upperWickSharePct,
+    volumeWeightedCloseLocationPct:w5.volumeWeightedCloseLocationPct,
+    priceMove5Pct:r2(ret5),priceMove3Pct:r2(ret3),
+    buyAbsorption,sellAbsorption,divergence,confirmation,
+    dominant,vote:r2(vote),bullishCap,verdict,
+    detail:`${verdict}. Last 5 candles: buying $${w5.buyUsdt.toLocaleString()} vs selling $${w5.sellUsdt.toLocaleString()} USDT (est. coin ${w5.buyCoinEst.toLocaleString()} vs ${w5.sellCoinEst.toLocaleString()}), buy/sell ratio ${w5.buySellRatio??'—'}, CVD ${cvdDirection}, pressure shift ${shiftPct>=0?'+':''}${r1(shiftPct)} pts vs prior 15 candles, volume ${r2(volMult5)}× earlier average${climaxVolume?', climax volume on latest candle':''}${buyAbsorption?', buy absorption (sells absorbed, price holding)':''}${sellAbsorption?', sell absorption (buys absorbed, price cannot rise)':''}${divergence!=='none'?`, ${divergence} pressure divergence`:''}${takerBuyingPct!=null?`, real taker buying ${r1(takerBuyingPct)}% (Gate.io lsr_taker)`:''}.`,
+  };
+}
+
+// ---- Analysis (ported from lib/analysis.js) ----
 function exhaustionGuardrail(candles,price,opts,ctx){
   // Top-gainer exhaustion / distribution guardrail.
   // Lagging trend signals (EMA/ADX/Ichimoku on 4h/1d) stay bullish long after
@@ -106,6 +256,7 @@ function analyzeCandles(candles,opts={}){
   const sup=[...levels].filter(l=>l.price<price).pop(),res=levels.find(l=>l.price>price);
   const funding=opts.funding??null;
   const rev=exhaustionGuardrail(candles,price,opts,{rsi:r,ema7,vwap:vw});
+  const pressure=pressureAnalysis(candles,{takerBuyingPct:opts.takerBuyingPct,takerRatio:opts.takerRatio});
   const S=[];const add=(name,vote,weight,detail)=>S.push({name,vote:clamp(vote,-1,1),weight,detail});
   const near=(x,y,tol=0.001)=>Math.abs(x-y)<=Math.abs(y)*tol;
   add('EMA trend',(near(price,ema7)?0:price>ema7?0.4:-0.4)+(near(ema7,ema25)?0:ema7>ema25?0.3:-0.3)+(near(price,ema99)?0:price>ema99?0.3:-0.3),3,`Price vs EMA7/25/99: ${ema7.toPrecision(5)} / ${ema25.toPrecision(5)} / ${ema99.toPrecision(5)}`);
@@ -115,11 +266,11 @@ function analyzeCandles(candles,opts={}){
   // lookback still includes the pump and reads bullish while price falls.
   add('Momentum',clamp(ret3/6,-1,1)*0.65+clamp(mom/15,-1,1)*0.35,2,
     `Last-3-candle momentum ${ret3.toFixed(2)}% (weighted most), 10-candle ${mom.toFixed(2)}%`);
-  // Volume direction, not volume alone: rising volume on down candles is
-  // distribution/profit-booking (bearish); on up candles, accumulation.
-  add('Volume direction (accumulation/distribution)',
-    clamp(rev.signedVolumeFlowPct/60,-1,1)*0.8+clamp(volTrend/100,-1,1)*(ret3>=0?0.2:-0.2),2,
-    `Signed volume flow ${rev.signedVolumeFlowPct>=0?'+':''}${rev.signedVolumeFlowPct}% of last-5-candle volume, ${rev.downVolumeSharePct}% on down candles, volume ${volTrend>=0?'+':''}${volTrend.toFixed(0)}% vs earlier average${rev.distribution?' — distribution: volume on down moves':rev.signedVolumeFlowPct>20?' — accumulation: volume on up moves':''}`);
+  // Buying vs selling pressure: is volume pushing price up or down?
+  // Buying dominating + rising = accumulation confirmation; selling
+  // dominating + falling = distribution; divergences adjust the vote.
+  // Highest-weighted signal: current order-flow pressure leads lagging trend.
+  if(pressure)add('Buying vs selling pressure (volume)',pressure.vote,3.5,pressure.detail);
   add('Bollinger Bands',bb.pctB>1?-0.6:bb.pctB<0?0.6:clamp((bb.pctB-0.5)*1.2,-0.6,0.6),1,`%B ${bb.pctB.toFixed(2)}`);
   if(funding!==null){
     // Funding sign is context-dependent. Very negative funding while price
@@ -132,8 +283,8 @@ function analyzeCandles(candles,opts={}){
   add('ADX trend strength',(ad.plusDI>ad.minusDI?1:-1)*clamp(ad.adx/40,0.1,1),2,`ADX ${ad.adx.toFixed(1)}, +DI ${ad.plusDI.toFixed(1)} / -DI ${ad.minusDI.toFixed(1)} (lagging trend measure)`);
   add('Stochastic',st.k>80?-0.6:st.k<20?0.6:Math.abs(st.k-st.d)<1?0:st.k>st.d?0.4:-0.4,1,`Stochastic %K ${st.k.toFixed(1)}, %D ${st.d.toFixed(1)}`);
   add('VWAP position',near(price,vw)?0:price>vw?0.6:-0.6,1.5,`Price ${(((price-vw)/vw)*100).toFixed(2)}% vs VWAP`);
-  add('OBV money flow',(ob.value===ob.ema?0:ob.value>ob.ema?0.35:-0.35)+clamp(rev.signedVolumeFlowPct/80,-0.45,0.45),1.5,
-    `${ob.value===ob.ema?'OBV flat vs its average':ob.value>ob.ema?'OBV above its average':'OBV below its average'}; recent signed flow ${rev.signedVolumeFlowPct>=0?'+':''}${rev.signedVolumeFlowPct}%`);
+  add('OBV money flow',ob.value===ob.ema?0:ob.value>ob.ema?0.6:-0.6,1,
+    `${ob.value===ob.ema?'OBV flat vs its average':ob.value>ob.ema?'OBV above its average':'OBV below its average'} (longer money-flow trend; recent pressure is scored separately above)`);
   add('Ichimoku',near(ich.tenkan,ich.kijun)?0:ich.tenkan>ich.kijun?0.6:-0.6,1.5,`Tenkan ${near(ich.tenkan,ich.kijun)?'equal to':ich.tenkan>ich.kijun?'above':'below'} Kijun`);
   add('RSI divergence',div==='bullish'?0.8:div==='bearish'?-0.8:0,1.5,div==='none'?'No RSI divergence':`${div} RSI divergence`);
   const patVote=/bullish|hammer/.test(pat)?0.7:/bearish|shooting/.test(pat)?-0.7:0;
@@ -163,6 +314,7 @@ function analyzeCandles(candles,opts={}){
     add('Multi-timeframe agreement',den?num/den:0,2,
       opts.mtf.map(v=>v.tf+' '+v.bullish+'% bullish').join(' · ')+' (15m/1h weighted most)');}
   const wsum=S.reduce((s,x)=>s+x.weight,0),score=S.reduce((s,x)=>s+x.vote*x.weight,0)/wsum;
+  for(const x of S)x.points=+(x.vote*x.weight/wsum*45).toFixed(1); // explained points in factor table
   const bullishBeforeGuardrail=Math.round(clamp(50+score*45,5,95));
   // Guardrail penalty + hard cap on top of signal scoring.
   let bullish=bullishBeforeGuardrail;
@@ -171,13 +323,15 @@ function analyzeCandles(candles,opts={}){
   const effectivePenalty=rev.triggered
     ?+(rev.penaltyPoints*clamp((bullishBeforeGuardrail-35)/40,0.3,1)).toFixed(1):0;
   if(rev.triggered)bullish=Math.min(bullish-effectivePenalty,rev.bullishCap);
+  const pressureCap=pressure?pressure.bullishCap:95;
+  if(pressureCap<95)bullish=Math.min(bullish,pressureCap);
   bullish=Math.round(clamp(bullish,5,95));
   const finalScore=(bullish-50)/45;
   // Short-term vs trend split so a falling top-gainer does not read as one
   // blended bullish number.
   const shortBullish=Math.round(clamp(50
     +clamp(rev.ret3Pct/8,-1,1)*15+clamp(rev.ret1Pct/5,-1,1)*5
-    +clamp(rev.signedVolumeFlowPct/80,-1,1)*8
+    +(pressure?pressure.vote*10:clamp(rev.signedVolumeFlowPct/80,-1,1)*8)
     +(near(price,ema7)?0:price>ema7?5:-5)+(rev.triggered?-8:0),5,95));
   const trendBullish=Math.round(clamp(50
     +((ema7>ema25?8:-8)+(price>ema99?8:-8))
@@ -191,10 +345,13 @@ function analyzeCandles(candles,opts={}){
     return out.slice(0,4).map(o=>{const dist=Math.abs(o.price-price)/a;const base=88*Math.exp(-0.45*dist);const tilt=1+dir*finalScore*0.35;return{price:o.price,touches:o.touches,chance:Math.round(clamp(base*tilt,3,95))};});}
   return{price,bullish,bearish:100-bullish,score:finalScore,atr:a,rsi:r,adx:ad.adx,stochK:st.k,vwapDistPct:((price-vw)/vw)*100,
     ema7,ema25,ema99,funding,volTrendPct:volTrend,signals:S,levels,
-    reversalRisk:rev,
+    reversalRisk:rev,pressure,
     scoreBreakdown:{bullishBeforeGuardrail,guardrailPenaltyPoints:effectivePenalty,
-      bullishCapApplied:rev.triggered?rev.bullishCap:null,finalBullish:bullish,
-      explanation:rev.triggered?rev.message:'No exhaustion guardrail triggered; bullish % is the weighted signal score.'},
+      bullishCapApplied:rev.triggered?rev.bullishCap:null,
+      pressureCapApplied:pressureCap<95?pressureCap:null,finalBullish:bullish,
+      explanation:(rev.triggered?rev.message:'No exhaustion guardrail triggered; bullish % is the weighted signal score.')
+        +(pressureCap<95?` Selling-pressure cap ${pressureCap}% applied: ${pressure.verdict}.`:'')
+        +(pressure?` Pressure: ${pressure.verdict} (signal ${pressure.vote>=0?'+':''}${(S.find(x=>/Buying vs selling/.test(x.name))||{}).points??0} points).`:'')},
     shortTerm:{bullish:shortBullish,bearish:100-shortBullish,
       basis:'Last 1/3 candles, signed volume flow, price vs EMA7 and exhaustion guardrail on this timeframe'},
     trend:{bullish:trendBullish,bearish:100-trendBullish,
@@ -308,19 +465,45 @@ async function candles(symbol,interval,limit=200){
   return{source:'Gate.io spot',candles:rows.map(r=>({t:+r[0],quoteVolume:+r[1],c:+r[2],h:+r[3],l:+r[4],o:+r[5],volume:+r[6]})).filter(c=>c.c>0)};
   });
 }
+
+// Real taker pressure: Gate.io contract_stats lsr_taker = taker long/short
+// ratio per interval (tested 9 Dec 2026: HTTP 200, CORS * for github.io).
+// Converted to taker buying % = ratio/(1+ratio). Blended 35% into the
+// candle-based pressure estimate; unavailable -> estimate only, labelled.
+async function takerPressure(symbol){
+  try{return await cached('taker-'+symbol,60000,async()=>{
+    const entries=await Promise.all(['15m','1h','4h','1d'].map(async t=>{
+      try{const rows=await getJSON(`${GATE}/futures/usdt/contract_stats?contract=${symbol}_USDT&interval=${t}&limit=6`);
+        const valid=(Array.isArray(rows)?rows:[]).map(r=>+r.lsr_taker).filter(x=>isFinite(x)&&x>0);
+        if(!valid.length)return[t,null];
+        let num=0,den=0;valid.forEach((x,i)=>{const w=i+1;num+=x*w;den+=w;});
+        const ratio=num/den;
+        return[t,{takerRatio:+ratio.toFixed(3),
+          takerBuyingPct:+(ratio/(1+ratio)*100).toFixed(1),samples:valid.length}];
+      }catch(e){return[t,null];}}));
+    const out=Object.fromEntries(entries);
+    if(!Object.values(out).some(Boolean))return null;
+    return{...out,source:'Gate.io contract_stats lsr_taker (real taker long/short ratio, recent intervals weighted most)'};
+  });}catch(e){return null;}
+}
+
 async function analyzeSymbol(symbol,tf='4h'){
   const resolved=await resolveSymbol(symbol);symbol=resolved.symbol;
   const coins=resolved.coins;const meta=coins.find(c=>c.symbol===symbol)||null;
   const market=marketContext(coins);
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
     high24h:meta?meta.high24h:null,market};
-  const [main,...tfData]=await Promise.all([candles(symbol,tf),
+  const [main,taker,...tfData]=await Promise.all([candles(symbol,tf),takerPressure(symbol),
     ...['15m','1h','4h','1d'].map(t=>t===tf?Promise.resolve(null):candles(symbol,t,150).catch(()=>null))]);
   const timeframes={};const mtf=[];
   ['15m','1h','4h','1d'].forEach((t,i)=>{const d=t===tf?main:tfData[i];if(!d)return;
-    try{const r=analyzeCandles(d.candles,ctx);
-      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
-  const result=analyzeCandles(main.candles,{...ctx,mtf});
+    try{const r=analyzeCandles(d.candles,{...ctx,
+        takerBuyingPct:taker&&taker[t]?taker[t].takerBuyingPct:null,
+        takerRatio:taker&&taker[t]?taker[t].takerRatio:null});
+      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk,pressure:r.pressure};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
+  const result=analyzeCandles(main.candles,{...ctx,mtf,
+    takerBuyingPct:taker&&taker[tf]?taker[tf].takerBuyingPct:null,
+    takerRatio:taker&&taker[tf]?taker[tf].takerRatio:null});
   const wAvg=pairs=>{let n=0,d=0;for(const [v,w] of pairs)if(v!=null){n+=v*w;d+=w;}return d?Math.round(n/d):null;};
   const shortBullish=wAvg([[timeframes['15m']?.bullish,0.6],[timeframes['1h']?.bullish,0.4]]);
   const trendBullish=wAvg([[timeframes['4h']?.bullish,0.55],[timeframes['1d']?.bullish,0.45]]);
@@ -329,6 +512,8 @@ async function analyzeSymbol(symbol,tf='4h'){
   if(trendBullish!=null)result.trend={bullish:trendBullish,bearish:100-trendBullish,
     basis:'4h (55%) + 1d (45%) bullish % — lagging trend read'};
   return{symbol,timeframe:tf,source:main.source,meta,market,...result,timeframes,
+    pressureByTimeframe:Object.fromEntries(Object.entries(timeframes).map(([t,v])=>[t,v.pressure||null])),
+    takerPressure:taker,
     disclaimer:'Indicator-based estimate only. Analysis only, demo trading only, not financial advice.'};
 }
 async function scanPool(n=36){const coins=await allCoins();const top=coins.slice(0,n);
@@ -340,12 +525,13 @@ async function marketScan(){const pool=await scanPool(36);
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',150);
     const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h,market});
     const reasons=[...(r.reversalRisk.triggered?[r.reversalRisk.message]:[]),
-      ...r.signals.filter(s=>Math.abs(s.vote)>=0.5).slice(0,4).map(s=>s.detail)];
+      ...(r.pressure&&r.pressure.dominant!=='balanced'?[r.pressure.verdict]:[]),
+      ...r.signals.filter(s=>Math.abs(s.vote)>=0.5&&!/Buying vs selling/.test(s.name)).slice(0,4).map(s=>s.detail)];
     return{symbol:c.symbol,price:c.price,change24h:c.change24h,usdtVolume:c.usdtVolume,coinVolume:c.coinVolume,
       funding:c.funding,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,reasons,
-      reversalRisk:r.reversalRisk,shortTerm:r.shortTerm,trend:r.trend};});
-  const buying=rows.filter(r=>r.bullish>=58&&!r.reversalRisk.triggered).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
-  const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)||r.reversalRisk.triggered).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
+      reversalRisk:r.reversalRisk,shortTerm:r.shortTerm,trend:r.trend,pressure:r.pressure};});
+  const buying=rows.filter(r=>r.bullish>=58&&!r.reversalRisk.triggered&&!(r.pressure&&r.pressure.sellingPct>=58)).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
+  const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)||r.reversalRisk.triggered||(r.pressure&&r.pressure.sellingPct>=65)).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
   return{buying,selling,scanned:rows.length,note:'Live 4h scan of most-traded coins and biggest movers, computed in your browser, with top-gainer exhaustion guardrail (coins falling from their high on distribution volume are excluded from Buying and shown under Selling pressure). Estimates only, not financial advice.'};}
 const marketScanCached=()=>cached('scan',120000,marketScan);
 async function levelWatchRaw(){const pool=await scanPool(36);
@@ -1066,14 +1252,20 @@ function liquidation(input){
 function deepAnalysis(input){
   const {symbol,meta,candles4h,daily,hourly,btcDaily,timeframes,fundamentals,openInterest}=input;
   const now=input.now||new Date();
+  const taker=input.takerPressure||null;
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
-    high24h:meta?meta.high24h:null,market:input.market||null};
+    high24h:meta?meta.high24h:null,market:input.market||null,
+    takerBuyingPct:taker&&taker['4h']?taker['4h'].takerBuyingPct:null,
+    takerRatio:taker&&taker['4h']?taker['4h'].takerRatio:null};
   const base=analyzeCandles(candles4h,ctx);
   // Short-term exhaustion from 15m candles can be stronger than the 4h read
   // (EDEN-type top: 4h trend still up, 15m already distributing).
-  let shortRev=null;
+  let shortRev=null,shortPressure=null;
   if(input.candles15m&&input.candles15m.length>=30){
-    try{const r15=analyzeCandles(input.candles15m,ctx);shortRev=r15.reversalRisk;}catch(e){}}
+    try{const r15=analyzeCandles(input.candles15m,{...ctx,
+      takerBuyingPct:taker&&taker['15m']?taker['15m'].takerBuyingPct:null,
+      takerRatio:taker&&taker['15m']?taker['15m'].takerRatio:null});
+      shortRev=r15.reversalRisk;shortPressure=r15.pressure;}catch(e){}}
   const rev=(shortRev&&shortRev.triggered&&
     (!base.reversalRisk.triggered||shortRev.penaltyPoints>base.reversalRisk.penaltyPoints))
     ?shortRev:base.reversalRisk;
@@ -1141,6 +1333,15 @@ function deepAnalysis(input){
   if(openInterest&&openInterest.usdtApprox&&meta&&meta.usdtVolume)
     adjust(openInterest.usdtApprox>meta.usdtVolume*2&&rev.triggered?-2:0,
       `Open interest proxy ~$${Math.round(openInterest.usdtApprox).toLocaleString()} vs 24h volume $${Math.round(meta.usdtVolume).toLocaleString()} — leveraged positioning large vs spot flow`);
+  // Buying vs selling pressure (15m): current order-flow pressure moves the
+  // possible next move. 4h pressure is already the highest-weighted signal
+  // in the base; this adds the short-term pressure read with explained points.
+  if(shortPressure){
+    adjust(clamp(Math.round((shortPressure.buyingPct-50)/6),-6,6),
+      `Buying vs selling pressure (15m): ${shortPressure.verdict}. CVD ${shortPressure.cvdDirection}, buy/sell ratio ${shortPressure.buySellRatio??'—'}${shortPressure.divergence!=='none'?`, ${shortPressure.divergence} divergence`:''}${shortPressure.buyAbsorption?', buy absorption':''}${shortPressure.sellAbsorption?', sell absorption':''} (${shortPressure.method})`);
+    if(shortPressure.divergence==='bearish')adjust(-3,'Pressure divergence: price rising but selling pressure dominating — move weakening');
+    if(shortPressure.divergence==='bullish')adjust(3,'Pressure divergence: price falling but buying pressure dominating — absorption, possible bounce');
+  }
   // Short-term exhaustion penalty/cap on the final evidence score. The 4h
   // base already includes its own guardrail; apply only the extra short-term
   // part so it is not double-counted.
@@ -1151,6 +1352,9 @@ function deepAnalysis(input){
   }
   evidence=Math.round(clamp(evidence,5,95));
   if(rev.triggered)evidence=Math.min(evidence,rev.bullishCap);
+  const pressureCap=Math.min(base.pressure?base.pressure.bullishCap:95,
+    shortPressure?shortPressure.bullishCap:95);
+  if(pressureCap<95)evidence=Math.min(evidence,pressureCap);
   const shortBullish=timeframes&&timeframes['15m']
     ?Math.round(timeframes['15m'].bullish*0.6+(timeframes['1h']?timeframes['1h'].bullish:timeframes['15m'].bullish)*0.4)
     :base.shortTerm.bullish;
@@ -1181,7 +1385,11 @@ function deepAnalysis(input){
       trend:{bullish:trendBullish,bearish:100-trendBullish,
         basis:'4h (55%) + 1d (45%) — lagging trend read'},
       reversalRisk:rev,scoreBreakdown:base.scoreBreakdown,
-      method:'Technical signals (EMA, RSI, MACD, recent momentum, volume direction accumulation/distribution, Bollinger, funding crowding, ADX, Stochastic, VWAP, OBV, Ichimoku, divergence, candlestick, S/R proximity, market regime) + top-gainer exhaustion guardrail (drawdown from recent high, distribution volume, bullish cap) + capped, explained adjustments for relative strength vs BTC, trend regression, volume profile, whale-size volume, market-wide dynamics (BTC/breadth/global market cap/trending), volatility, liquidity, funding, ATH distance and open-interest proxy'},
+      pressure:{'4h':base.pressure,'15m':shortPressure,
+        byTimeframe:timeframes?Object.fromEntries(Object.entries(timeframes).map(([t,v])=>[t,v.pressure||null])):null,
+        taker:taker,
+        note:'Buying pressure = volume pushing price up / absorbing sells; selling pressure = volume pushing price down / distributing. Used in the score as the highest-weighted signal plus a 15m adjustment and a selling-pressure cap. Candle split is an estimate unless real Gate.io taker ratio is shown.'},
+      method:'Technical signals (EMA, RSI, MACD, recent momentum, buying vs selling pressure volume (highest weight), Bollinger, funding crowding, ADX, Stochastic, VWAP, OBV, Ichimoku, divergence, candlestick, S/R proximity, market regime) + top-gainer exhaustion guardrail (drawdown from recent high, distribution volume, bullish cap) + capped, explained adjustments for relative strength vs BTC, trend regression, volume profile, whale-size volume, market-wide dynamics (BTC/breadth/global market cap/trending), volatility, liquidity, funding, ATH distance and open-interest proxy'},
     astro:{leanBullishPct:astro.score.leanBullishPct,leanBearishPct:astro.score.leanBearishPct,
       weightInCombinedPct:10,...astro},
     combined:{bullishPct:combinedBullish,bearishPct:100-combinedBullish,
@@ -1281,25 +1489,27 @@ async function resolveSymbol(raw){
 async function deepSymbol(rawSymbol){
   const {symbol,coins:coinList,resolvedFrom}=await resolveSymbol(rawSymbol);
   const meta=coinList.find(c=>c.symbol===symbol)||null;
-  const [main,daily,hourly,candles15m,btcDaily,fund,oi,global]=await Promise.all([
+  const [main,daily,hourly,candles15m,btcDaily,fund,oi,global,taker]=await Promise.all([
     candles(symbol,'4h',200),
     candles(symbol,'1d',1000).catch(()=>candles(symbol,'1d',200)),
     candles(symbol,'1h',100).catch(()=>null),
     candles(symbol,'15m',150).catch(()=>null),
     symbol==='BTC'?null:candles('BTC','1d',200).catch(()=>null),
-    fundamentals(symbol),openInterest(symbol),marketGlobal(symbol)]);
+    fundamentals(symbol),openInterest(symbol),marketGlobal(symbol),takerPressure(symbol)]);
   const market=marketContext(coinList);
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
     high24h:meta?meta.high24h:null,market};
   const timeframes={};
   await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{
     const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:t==='15m'&&candles15m?candles15m:await candles(symbol,t,150);
-    const r=analyzeCandles(d.candles,ctx);
-    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk};}catch(e){}}));
+    const r=analyzeCandles(d.candles,{...ctx,
+      takerBuyingPct:taker&&taker[t]?taker[t].takerBuyingPct:null,
+      takerRatio:taker&&taker[t]?taker[t].takerRatio:null});
+    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk,pressure:r.pressure};}catch(e){}}));
   const result=deepAnalysis({symbol,meta,candles4h:main.candles,daily:daily.candles,
     hourly:hourly?hourly.candles:null,candles15m:candles15m?candles15m.candles:null,
     btcDaily:btcDaily?btcDaily.candles:daily.candles,market,marketGlobal:global,
-    timeframes,fundamentals:fund,openInterest:oi,now:new Date()});
+    timeframes,fundamentals:fund,openInterest:oi,takerPressure:taker,now:new Date()});
   return{...result,source:main.source,resolvedFrom:resolvedFrom||null};
 }
 
@@ -1318,6 +1528,28 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   ['analyzer','levels','scan','revival','deep','liquidation','coins'].forEach(t=>$('#tab-'+t).hidden=t!==b.dataset.tab);
   if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
+
+// Buying vs selling pressure gauge + per-timeframe split.
+function pressureHtml(p,byTf,symbol){
+  if(!p)return '';
+  const rows=byTf?Object.entries(byTf).filter(([,v])=>v).map(([t,v])=>
+    `<tr><td>${esc(t)}</td><td class="pos">Buying ${v.buyingPct}%</td><td class="neg">Selling ${v.sellingPct}%</td><td>${esc(v.cvdDirection)}</td><td>${v.buySellRatio??'—'}</td><td>${esc(v.verdict)}</td></tr>`).join(''):'';
+  return `<h3>Buying pressure vs selling pressure — is volume pushing price up or down?</h3>
+  <div class="bar"><div class="bull" style="width:${p.buyingPct}%">Buying ${p.buyingPct}%</div><div class="bear" style="width:${p.sellingPct}%">Selling ${p.sellingPct}%</div></div>
+  <p><b>${esc(p.verdict)}</b><br>
+  Last 5 candles: buying volume <b>${money(p.recent5.buyUsdt)}</b> vs selling <b>${money(p.recent5.sellUsdt)}</b> USDT ·
+  est. coin volume buying <b>${Number(p.recent5.buyCoinEst).toLocaleString()} ${esc(symbol||'')}</b> vs selling <b>${Number(p.recent5.sellCoinEst).toLocaleString()} ${esc(symbol||'')}</b> ·
+  Buy/sell ratio <b>${p.buySellRatio??'—'}</b> · CVD <b>${esc(p.cvdDirection)}</b> ·
+  Pressure shift <b>${p.pressureShiftPct>=0?'+':''}${p.pressureShiftPct} pts</b> vs prior 15 candles ·
+  Volume <b>${p.volumeMultipleRecent}×</b> earlier average${p.climaxVolume?' · <b>climax volume</b>':''}
+  ${p.buyAbsorption?' · <b>Buy absorption</b> (sells absorbed, price holding)':''}
+  ${p.sellAbsorption?' · <b>Sell absorption</b> (buys absorbed, price cannot rise)':''}
+  ${p.divergence!=='none'?` · <b>${esc(p.divergence)} pressure divergence</b>`:''}
+  ${p.takerBuyingPct!=null?` · Real taker buying <b>${p.takerBuyingPct}%</b> (Gate.io taker long/short ratio ${p.takerRatio})`:''}</p>
+  ${rows?`<table><tr><th>Timeframe</th><th>Buying</th><th>Selling</th><th>CVD</th><th>Buy/sell</th><th>Verdict</th></tr>${rows}</table>`:''}
+  <p class="sub">Method: ${esc(p.method)}. Buying dominating + price rising = accumulation; selling dominating + price falling = distribution; price up with selling pressure = weakening, price down with buying pressure = absorption / possible bounce. This pressure is the highest-weighted signal in the probability, with a selling-pressure cap so a top gainer under distribution cannot read strongly bullish.</p>`;
+}
+
 // Analyzer
 let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];recent=recent.filter(s=>validSym(s)).slice(0,10);if(!recent.length)recent=['BTC'];
 function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</button>`).join('');}
@@ -1335,6 +1567,7 @@ async function runAnalyze(sym){const seq=++analyzeSeq;
     <div class="bar"><div class="bull" style="width:${d.bullish}%">Bullish ${d.bullish}%</div><div class="bear" style="width:${d.bearish}%">Bearish ${d.bearish}%</div></div>
     ${d.reversalRisk&&d.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(d.reversalRisk.message)}</div>`:''}
     ${d.shortTerm&&d.trend?`<p><b>Short-term (15m/1h): Bullish ${d.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${d.trend.bullish}%</b><br><span class="sub">${esc(d.shortTerm.basis)} · ${esc(d.trend.basis)}</span></p>`:''}
+    ${pressureHtml(d.pressure,d.pressureByTimeframe,d.symbol)}
     ${d.scoreBreakdown?`<p class="sub">Why this %: signal score before guardrail ${d.scoreBreakdown.bullishBeforeGuardrail}%${d.scoreBreakdown.guardrailPenaltyPoints?`, exhaustion penalty −${d.scoreBreakdown.guardrailPenaltyPoints} points, bullish cap ${d.scoreBreakdown.bullishCapApplied}%`:''} → final ${d.scoreBreakdown.finalBullish}%. ${esc(d.scoreBreakdown.explanation)}</p>`:''}
     <p>24h change: <b class="${m.change24h>=0?'pos':'neg'}">${m.change24h==null?'—':m.change24h.toFixed(2)+'%'}</b> ·
     USDT volume (money): <b>${money(m.usdtVolume)}</b> · Coin volume: <b>${m.coinVolume==null?'—':Number(m.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${esc(d.symbol)}</b> ·
@@ -1343,8 +1576,8 @@ async function runAnalyze(sym){const seq=++analyzeSeq;
     Timeframes: ${Object.entries(d.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · ')}</p>
     <div class="grid"><div><h3>Bullish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderUp,'pos')}</table></div>
     <div><h3>Bearish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderDown,'neg')}</table></div></div>
-    <h3>Signals (${d.signals.length})</h3><table><tr><th>Signal</th><th>Lean</th><th>Detail</th></tr>
-    ${d.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
+    <h3>Signals (${d.signals.length})</h3><table><tr><th>Signal</th><th>Lean</th><th>Points</th><th>Detail</th></tr>
+    ${d.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${s.points!=null?(s.points>=0?'+':'')+s.points:'—'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
     <p class="sub">${esc(d.disclaimer)}</p>`;
   }catch(e){$('#result').textContent='Error: '+e.message;}
 }
@@ -1432,6 +1665,7 @@ function renderDeep(d){
   ${bar('Evidence-based probability (technical + volume + funding + market context)',e.bullishPct)}
   ${e.reversalRisk&&e.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(e.reversalRisk.message)}</div>`:''}
   ${e.shortTerm&&e.trend?`<p><b>Short-term (15m/1h): Bullish ${e.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${e.trend.bullish}%</b><br><span class="sub">${esc(e.shortTerm.basis)} · ${esc(e.trend.basis)}</span></p>`:''}
+  ${e.pressure?pressureHtml(e.pressure['15m']||e.pressure['4h'],e.pressure.byTimeframe,d.symbol):''}
   ${bar('Combined view — 90% evidence + 10% astrological lean (experimental)',d.combined.bullishPct)}
   <p class="sub">${esc(d.combined.formula)}</p>
   <p>Invalidation level: <b>${fmt(d.invalidationLevel)}</b> — ${esc(d.invalidationNote)}</p>
@@ -1447,8 +1681,8 @@ function renderDeep(d){
   <p>Base 16-signal bullish: <b>${e.baseSignalBullishPct}%</b> · Timeframes: ${e.timeframes?Object.entries(e.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · '):'—'}</p>
   <table><tr><th>Adjustment</th><th>Points</th><th>Reason</th></tr>
   ${e.adjustments.map(x=>`<tr><td>Evidence adjustment</td><td>${x.points>=0?'+':''}${x.points}</td><td>${esc(x.text)}</td></tr>`).join('')||'<tr><td colspan="3">None</td></tr>'}</table>
-  <table><tr><th>Signal</th><th>Lean</th><th>Detail</th></tr>
-  ${e.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
+  <table><tr><th>Signal</th><th>Lean</th><th>Points</th><th>Detail</th></tr>
+  ${e.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${s.points!=null?(s.points>=0?'+':'')+s.points:'—'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
   <div class="grid">
   <div><h4>Fibonacci (90d swing ${fmt(m.fibonacci.swingLow)} → ${fmt(m.fibonacci.swingHigh)}, ${m.fibonacci.uptrend?'low first':'high first'})</h4>
   <table><tr><th>Retracement</th><th>Price</th></tr>${m.fibonacci.retracements.map(r=>`<tr><td>${r.ratio}</td><td>${fmt(r.price)}</td></tr>`).join('')}</table>

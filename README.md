@@ -29,15 +29,42 @@ and cannot alert when fully closed (no push server).
   traded), funding rate, and a signal-by-signal breakdown.
 - **Signals** — EMA trend, RSI, MACD, recent momentum (last 3 candles
   weighted most, so a pump still inside a 10-candle lookback cannot mask a
-  current fall), volume *direction* (signed volume flow: volume on up
-  candles = accumulation, volume on down candles = distribution /
-  profit-booking), Bollinger Bands, funding crowding (sign is
+  current fall), **buying vs selling pressure** (see below, highest-weighted
+  signal), Bollinger Bands, funding crowding (sign is
   context-dependent: very negative funding while price falls reads as short
   pressure, not an automatic squeeze), ADX (+DI/−DI), Stochastic, VWAP
   position, OBV money flow, Ichimoku Tenkan/Kijun, RSI divergence,
   candlestick patterns, support/resistance proximity, market regime
   (BTC 24h move + breadth of top-50 coins), and directional
   multi-timeframe agreement across 15m / 1h / 4h / 1d (15m/1h weighted most).
+- **Buying pressure vs selling pressure (volume)** — the tool checks whether
+  volume is *providing buying pressure* (pushing price up / absorbing sells)
+  or *selling pressure* (pushing price down / distributing into bids), and
+  uses that to assume the possible next move. Per candle, estimated buy share
+  = 60% close-location in the range (close near high = buyers won, near low =
+  sellers won; wick rejection counts) + 40% body direction/size. Summed over
+  the last 5 and 20 candles per timeframe (15m / 1h / 4h / 1d) it shows a
+  Buying % vs Selling % gauge, buying vs selling USDT volume and estimated
+  coin volume, buy/sell ratio, cumulative volume delta (CVD) direction,
+  pressure shift vs the prior 15 candles, climax volume, and absorption
+  (heavy volume, little price progress: buy absorption = sells absorbed and
+  price holds; sell absorption = buys absorbed and price cannot rise).
+  Scoring: buying dominating + price rising = accumulation confirmation;
+  selling dominating + price falling = distribution; divergences adjust the
+  vote (price up but selling pressure rising = weakening; price down but
+  buying pressure rising = absorption / possible bounce). It is the
+  highest-weighted signal (3.5, points shown in the factor table), feeds the
+  short-term read, adds an explained 15m adjustment in Deep Direction, and
+  caps bullish % at 60% (selling ≥65% while falling) or 52% (selling ≥75%)
+  so a top gainer under distribution cannot read strongly bullish. Market
+  Scan reasons lead with the pressure verdict and selling-pressure coins are
+  excluded from Buying. Honesty: the candle split is an *estimate*, not real
+  taker order flow. Where available it is blended 65/35 with real taker data
+  — Gate.io `contract_stats` `lsr_taker` (taker long/short ratio, tested
+  9 Dec 2026: HTTP 200, CORS `*`), converted to taker buying % and labelled.
+  Binance spot klines carry taker-buy volume, but the tool's candles are
+  Gate.io perpetuals (Binance futures API geo-blocked), so spot taker volume
+  is not mixed into perp scoring.
 - **Top-gainer exhaustion / reversal guardrail** — lagging trend signals stay
   bullish long after a parabolic top (reported live on EDEN, 9 Dec 2026:
   price fell ~0.14 → ~0.12 on rising volume while the tool read strongly
@@ -275,6 +302,7 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 server.js          Node http server + API (no dependencies)
 lib/indicators.js  EMA, RSI, MACD, ADX, Stochastic, VWAP, OBV, Ichimoku, ATR, S/R levels
 lib/analysis.js    Signal scoring, probability ladder, Level Watch classification
+lib/pressure.js    Buying vs selling pressure volume analysis (CVD, absorption, divergence)
 lib/revival.js     Early Activity + Dead Coin Revival / Top Gainers detection and scoring
 lib/astro.js       Astronomical positions/aspects/cycles computed in code (experimental astro lean)
 lib/deep.js        Deep Direction: math, fundamentals context, evidence vs astro probability
