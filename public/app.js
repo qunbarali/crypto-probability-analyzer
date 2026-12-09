@@ -3,9 +3,16 @@ const $=s=>document.querySelector(s);
 const fmt=n=>{if(n==null||!isFinite(n))return '—';const a=Math.abs(n);return a>=1000?Number(n).toLocaleString(undefined,{maximumFractionDigits:2}):a>=1?Number(n).toFixed(4):a>=0.01?Number(n).toFixed(6):Number(n).toPrecision(4);};
 const safeParse=(key,fallback)=>{try{const v=JSON.parse(localStorage.getItem(key)||'null');return v==null?fallback:v;}catch(e){return fallback;}};
 const validSym=s=>/^[A-Z0-9]{1,20}$/.test(s||'');
-const money=n=>n==null?'—':'$'+Number(n).toLocaleString(undefined,{maximumFractionDigits:0});
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-async function api(path){const r=await fetch(path);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j;}
+const money=n=>(n==null||!isFinite(n))?'—':(n<0?'-$':'$')+Math.abs(Number(n)).toLocaleString(undefined,{maximumFractionDigits:Math.abs(n)<1?4:0});
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path){const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),45000);
+  try{const r=await fetch(path,{signal:ctrl.signal});const text=await r.text();
+    let j=null;try{j=JSON.parse(text);}catch(e){}
+    if(!r.ok)throw new Error((j&&j.error)||('Request failed ('+r.status+') — please retry.'));
+    if(j==null)throw new Error('Unexpected server response — please retry.');
+    return j;
+  }catch(e){if(e.name==='AbortError')throw new Error('Request timed out — check connection and retry.');throw e;}
+  finally{clearTimeout(timer);}}
 
 // Tabs
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
@@ -14,14 +21,15 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
 // Analyzer
-let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];
+let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];recent=recent.filter(s=>validSym(s)).slice(0,10);if(!recent.length)recent=['BTC'];
 function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</button>`).join('');}
-async function analyze(sym){
+let analyzeSeq=0;
+async function analyze(sym){const seq=++analyzeSeq;
   sym=(sym||$('#symbol').value).trim().toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
   if(!validSym(sym)&&!/^[A-Z0-9 ]{2,30}$/.test(sym)){$('#result').textContent='Enter a valid coin symbol or name, e.g. BTC or bitcoin.';return;}
   $('#result').textContent='Analyzing '+sym+'…';
-  try{const d=await api(`/api/analyze?symbol=${encodeURIComponent(sym)}&tf=${$('#tf').value}`);
-    recent=[sym,...recent.filter(x=>x!==sym)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
+  try{const d=await api(`/api/analyze?symbol=${encodeURIComponent(sym)}&tf=${$('#tf').value}`);if(seq!==analyzeSeq)return;
+    $('#symbol').value=d.symbol;recent=[d.symbol,...recent.filter(x=>x!==d.symbol)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
     const m=d.meta||{};
     const ladder=(rows,cls)=>rows.map(r=>`<tr><td>${fmt(r.price)}</td><td class="${cls}">${r.chance}%</td><td>${r.touches?r.touches+' touches':'ATR step'}</td></tr>`).join('');
     $('#result').innerHTML=`
@@ -37,27 +45,28 @@ async function analyze(sym){
     <h3>Signals (${d.signals.length})</h3><table><tr><th>Signal</th><th>Lean</th><th>Detail</th></tr>
     ${d.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
     <p class="sub">${esc(d.disclaimer)}</p>`;
-  }catch(e){$('#result').textContent='Error: '+e.message;}
+  }catch(e){if(seq===analyzeSeq)$('#result').innerHTML='Error: '+esc(e.message)+' <button onclick="analyze()">Retry</button>';}
 }
 const _analyzeCoin=analyze;window.analyze=sym=>{document.querySelector('[data-tab=analyzer]').click();_analyzeCoin(sym);};
 $('#analyze-form').onsubmit=e=>{e.preventDefault();analyze();};
 $('#tf').onchange=()=>analyze();
 
 // Watchlist + breakout alerts feed (saved in your browser)
-let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];
-let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];
+let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];watch=[...new Set(watch.filter(s=>validSym(s)))].slice(0,50);
+let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];alerts=alerts.filter(a=>a&&validSym(a.symbol)).slice(0,100);
 function saveWatch(){localStorage.setItem('watchlist',JSON.stringify(watch));renderWatch();}
 function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</span><button onclick="removeWatch('${esc(s)}')">×</button>`).join(' '):'No coins yet — add one from the Analyzer tab.';
   $('#alerts').innerHTML=alerts.length?alerts.slice(0,20).map(a=>`<div class="card"><b>${esc(a.symbol)}</b> broke ${esc(a.kind)} at ${fmt(a.levelPrice)} — volume ${a.volumeMultiple}× average (${a.volumeConfirmed?'confirmed':'low / unconfirmed'}), ${a.touches} touches. <span class="sub">${esc(a.time)}</span></div>`).join(''):'No breakout alerts yet. Open Level Watch or press Refresh — new confirmed breaks of watchlist and most-traded coins are saved here.';}
 window.removeWatch=s=>{watch=watch.filter(x=>x!==s);saveWatch();};
-$('#watch-add').onclick=()=>{const s=$('#symbol').value.toUpperCase().replace(/USDT$/,'');if(s&&!watch.includes(s))watch.push(s);saveWatch();alert(s+' added to watchlist');};
+$('#watch-add').onclick=()=>{const s=$('#symbol').value.trim().toUpperCase().replace(/USDT$/,'');if(!validSym(s)){$('#result').textContent='Enter a valid coin symbol first, then add it to the watchlist.';return;}if(!watch.includes(s))watch.push(s);saveWatch();$('#result').insertAdjacentHTML('afterbegin',`<p class="sub">${esc(s)} added to watchlist.</p>`);};
 
 // Level Watch
-async function loadLevels(){$('#levels').textContent='Scanning…';
+let levelsBusy=false,levelsLoadedAt=0;
+async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&&Date.now()-levelsLoadedAt<60000)return;levelsBusy=true;$('#levels').textContent='Scanning…';
   try{const d=await api('/api/levels'+(watch.length?'?watch='+encodeURIComponent(watch.join(',')):''));
     // save new breaks to the alerts feed
     let changed=false;
-    for(const item of d.justBroke){const key=item.symbol+item.state.kind+item.state.levelPrice;
+    for(const item of d.justBroke){const key=item.symbol+item.state.kind+Number(item.state.levelPrice).toPrecision(6);
       if(!alerts.some(a=>a.key===key)){alerts.unshift({key,symbol:item.symbol,kind:item.state.levelType,levelPrice:item.state.levelPrice,
         volumeMultiple:item.state.volumeMultiple,volumeConfirmed:item.state.volumeConfirmed,touches:item.state.touches,time:new Date().toLocaleString()});changed=true;}}
     if(changed)localStorage.setItem('alerts',JSON.stringify(alerts.slice(0,100)));
@@ -67,35 +76,36 @@ async function loadLevels(){$('#levels').textContent='Scanning…';
       <td>${r.state.levelType} ${fmt(r.state.levelPrice)} (${r.state.touches} touches)</td><td>${r.state.distanceAtr} ATR</td>
       <td>${r.state.volumeMultiple}× ${r.state.volumeConfirmed?'<span class="pos">confirmed</span>':'<span class="neg">low</span>'}</td>
       <td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
-    $('#levels').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} coins.</p>`+
+    levelsLoadedAt=Date.now();$('#levels').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} coins.</p>`+
       table('Just broke strong support / resistance',d.justBroke)+table('Retesting a broken level',d.retesting)+table('Near a strong level',d.nearLevel);
-  }catch(e){$('#levels').textContent='Error: '+e.message;}}
-$('#levels-refresh').onclick=loadLevels;
+  }catch(e){$('#levels').innerHTML='Error: '+esc(e.message)+' <button onclick="loadLevels(true)">Retry</button>';}finally{levelsBusy=false;}}
+window.loadLevels=loadLevels;$('#levels-refresh').onclick=()=>loadLevels(true);
 
 // Market Scan
-async function loadScan(){$('#scan').textContent='Scanning…';
+let scanBusy=false,scanLoadedAt=0;
+async function loadScan(force){if(scanBusy)return;if(!force&&scanLoadedAt&&Date.now()-scanLoadedAt<60000)return;scanBusy=true;$('#scan').textContent='Scanning…';
   try{const d=await api('/api/scan');
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Coin</th><th>Price</th><th>24h</th><th>Bullish</th><th>RSI</th><th>Funding</th><th>Reasons</th></tr>
       ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a></td><td>${fmt(r.price)}</td>
       <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h.toFixed(2)}%</td><td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td>
       <td>${r.funding==null?'—':(r.funding*100).toFixed(4)+'%'}</td><td>${r.reasons.map(esc).join('<br>')}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
-    $('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} coins.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
-  }catch(e){$('#scan').textContent='Error: '+e.message;}}
-$('#scan-refresh').onclick=loadScan;
+    scanLoadedAt=Date.now();$('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} coins.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
+  }catch(e){$('#scan').innerHTML='Error: '+esc(e.message)+' <button onclick="loadScan(true)">Retry</button>';}finally{scanBusy=false;}}
+window.loadScan=loadScan;$('#scan-refresh').onclick=()=>loadScan(true);
 
 // All Coins
-let coins=[];
-async function loadCoins(){if(coins.length)return renderCoins();$('#coins').textContent='Loading coins…';
-  try{const d=await api('/api/coins');coins=d.coins;$('#coins-note').textContent=`${coins.length} coins. ${d.note}`;renderCoins();}
+let coins=[];let coinsLoadedAt=0;
+async function loadCoins(){if(coins.length&&Date.now()-coinsLoadedAt<5*60*1000)return renderCoins();$('#coins').textContent='Loading coins…';
+  try{const d=await api('/api/coins');coins=d.coins;coinsLoadedAt=Date.now();$('#coins-note').textContent=`${coins.length} coins. ${d.note}`;renderCoins();}
   catch(e){$('#coins').textContent='Error: '+e.message;}}
 function renderCoins(){const q=$('#coin-search').value.toUpperCase();
-  const matched=coins.filter(c=>c.symbol.includes(q));const rows=matched.slice(0,300);
+  const matched=coins.filter(c=>c.symbol.includes(q));const rows=matched.slice(0,100);
   $('#coins').innerHTML=`<p class="sub">Showing ${rows.length} of ${matched.length} matching coins (sorted by 24h USDT volume).</p><table><tr><th>Coin</th><th>Price</th><th>24h</th><th>USDT volume</th><th>Coin volume</th><th>Markets</th></tr>
   ${rows.map(c=>`<tr><td><a href="#" onclick="analyze('${esc(c.symbol)}');return false">${esc(c.symbol)}</a></td><td>${fmt(c.price)}</td>
   <td class="${c.change24h>=0?'pos':'neg'}">${c.change24h==null?'—':c.change24h.toFixed(2)+'%'}</td><td>${money(c.usdtVolume)}</td>
   <td>${c.coinVolume==null?'—':Number(c.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})}</td>
   <td>${c.perp?'<span class="badge">PERP</span>':''} ${c.spot?'<span class="badge">SPOT</span>':''}</td></tr>`).join('')}</table>`;}
-$('#coin-search').oninput=renderCoins;
+let coinSearchTimer=null;$('#coin-search').oninput=()=>{clearTimeout(coinSearchTimer);coinSearchTimer=setTimeout(renderCoins,120);};
 
 
 // Deep Direction — evidence-based math + separate experimental astro lean
@@ -204,18 +214,19 @@ function renderDeep(d){
   };
 }
 
-async function loadDeep(){
+let deepSeq=0;
+async function loadDeep(){const seq=++deepSeq;
   const q=$('#deep-symbol').value.trim()||'BTC';
   $('#deep-result').textContent='Deep analyzing '+q+' — math, fundamentals, launch chart and transits…';
-  try{const d=await api('/api/deep?symbol='+encodeURIComponent(q));
+  try{const d=await api('/api/deep?symbol='+encodeURIComponent(q));if(seq!==deepSeq)return;
     $('#deep-symbol').value=d.symbol;renderDeep(d);}
-  catch(e){$('#deep-result').textContent='Error: '+e.message;}
+  catch(e){if(seq===deepSeq)$('#deep-result').innerHTML='Error: '+esc(e.message)+' <button onclick="loadDeep()">Retry</button>';}
 }
-$('#deep-form').onsubmit=e=>{e.preventDefault();loadDeep();};
+window.loadDeep=loadDeep;$('#deep-form').onsubmit=e=>{e.preventDefault();loadDeep();};
 $('#deep-symbol').addEventListener('focus',async()=>{
   if(coins.length)return;
   try{const d=await api('/api/coins');coins=d.coins;
-    $('#coin-suggestions').innerHTML=coins.slice(0,500).map(c=>`<option value="${esc(c.symbol)}">`).join('');}catch(e){}
+    $('#coin-suggestions').innerHTML=coins.slice(0,200).map(c=>`<option value="${esc(c.symbol)}">`).join('');}catch(e){}
 });
 window.deepAnalyze=sym=>{document.querySelector('[data-tab=deep]').click();$('#deep-symbol').value=sym;loadDeep();};
 
@@ -251,13 +262,16 @@ function renderRevival(d){
 }
 let revivalBusy=false;
 async function loadRevival(notify){
-  if(revivalBusy)return; revivalBusy=true;
+  if(revivalBusy)return;
+  if(!notify&&lastRevivalCheck&&Date.now()-lastRevivalCheck<60000)return; // tab revisit: reuse fresh scan
+  revivalBusy=true;
   if(!notify)$('#revival').textContent='Scanning dead/quiet coins for first 15m volume/activity…';
-  try{const d=await api('/api/revival'); lastRevivalCheck=Date.now(); renderRevival(d); await checkNewCoinAlerts(d);}
-  catch(e){if(!notify)$('#revival').textContent='Error: '+e.message;}
-  revivalBusy=false;
+  lastRevivalCheck=Date.now();
+  try{const d=await api('/api/revival'); renderRevival(d); await checkNewCoinAlerts(d);}
+  catch(e){console.error('Revival check failed:',e);if(!notify)$('#revival').innerHTML='Error: '+esc(e.message)+' <button onclick="loadRevival(true)">Retry</button>';}
+  finally{revivalBusy=false;}
 }
-$('#revival-refresh').onclick=()=>loadRevival(true); // manual refresh also notifies on new coins
+window.loadRevival=loadRevival;$('#revival-refresh').onclick=()=>loadRevival(true); // manual refresh also notifies on new coins
 
 // Browser notifications. IMPORTANT Android Chrome fix: `new Notification()`
 // throws "Illegal constructor. Use ServiceWorkerRegistration.showNotification()
@@ -338,7 +352,7 @@ function selectNewCoinAlerts(prevSeen,lists,notified,now,maxAlerts){
       if(prev.has(r.symbol)||picked.has(r.symbol))continue;
       const score=r.earlyScore??r.revivalScore??Math.round(r.change24h||0);
       const last=(notified||{})[r.symbol];
-      if(last&&now-last.t<2*3600*1000&&score<(last.score||0)+15)continue; // 2h cooldown, score jump bypasses
+      if(last&&now-last.t<2*3600*1000&&score<(last.score||0)+15){overflow[cat].push(r.symbol);continue;} // 2h cooldown, score jump bypasses; stays unseen so it can notify later
       if(alerts.length>=(maxAlerts||3)){overflow[cat].push(r.symbol);continue;}
       picked.add(r.symbol); alerts.push({category:cat,row:r,score});
     }
@@ -384,6 +398,7 @@ async function checkNewCoinAlerts(d){
     // No permission yet: still record seen so enabling later does not spam
     // old coins; the confirmation test notification proves delivery.
   }
+  for(const k of Object.keys(notified))if(now-(notified[k].t||0)>7*24*3600*1000)delete notified[k];
   try{localStorage.setItem('revivalSeenV2',JSON.stringify({seen:sel.nextSeen,notified,lastCheck:now}));}catch(e){}
   if(sent)setNotifyEvent(sent+' new-coin notification(s) sent at '+new Date(now).toLocaleTimeString()+'.');
   else if(granted)setNotifyEvent('Last automatic check '+new Date(now).toLocaleTimeString()+': no new early/revival/top-10 gainer coins since the previous check.');
@@ -445,7 +460,7 @@ setTimeout(()=>loadRevival(true),1500); // first automatic check on page load, t
 function liquidation(input){
   const wallet=+input.wallet,margin=+input.margin,entry=+input.entryPrice;
   const leverage=clamp(+input.leverage||1,1,200);
-  const maintenanceRate=clamp((+input.maintenanceRatePct||0.5)/100,0,0.5);
+  const maintenanceRate=clamp((input.maintenanceRatePct==null||input.maintenanceRatePct===''?0.5:+input.maintenanceRatePct)/100,0,0.5);
   if(!(wallet>0&&margin>0&&entry>0))return{error:'Wallet, margin and entry price must all be above 0.'};
   if(margin>wallet)return{error:'Margin used cannot be more than the futures wallet balance.'};
   const notional=margin*leverage,quantity=notional/entry;
@@ -477,9 +492,10 @@ function liquidation(input){
       shortLiquidated:p>=shortRow.moveToLiquidationPct};
   });
   const warnings=[];
-  if(leverage>=100)warnings.push(`At ${leverage}× isolated, liquidation is only about ${longRow.moveToLiquidationPct}% away — a tiny normal price wiggle can liquidate the position. Extremely risky.`);
-  else if(leverage>=50)warnings.push(`At ${leverage}× isolated, liquidation is only about ${longRow.moveToLiquidationPct}% away. Very risky.`);
-  else if(leverage>=20)warnings.push(`At ${leverage}× isolated, liquidation is about ${longRow.moveToLiquidationPct}% away. High risk.`);
+  const isoRow=rows.find(r=>r.direction==='long'&&r.mode==='isolated');
+  if(leverage>=100)warnings.push(`At ${leverage}× isolated, liquidation is only about ${isoRow.moveToLiquidationPct}% away — a tiny normal price wiggle can liquidate the position. Extremely risky.`);
+  else if(leverage>=50)warnings.push(`At ${leverage}× isolated, liquidation is only about ${isoRow.moveToLiquidationPct}% away. Very risky.`);
+  else if(leverage>=20)warnings.push(`At ${leverage}× isolated, liquidation is about ${isoRow.moveToLiquidationPct}% away. High risk.`);
   if(selMode==='cross')warnings.push('Cross margin puts the whole futures wallet behind this position — liquidation can lose far more than the margin used.');
   return{walletUsdt:wallet,marginUsdt:margin,leverage,entryPrice:entry,
     maintenanceRatePct:+(maintenanceRate*100).toFixed(4),

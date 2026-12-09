@@ -35,7 +35,7 @@ and cannot alert when fully closed (no push server).
 - **Deep Direction — mathematical + astrological calculations** — type a
   token/coin name or symbol (e.g. `BTC`, `bitcoin`, `FIGHT`; name search and
   suggestions included) for a full direction read:
-  - *Evidence-based probability* from the 16 technical signals plus capped
+  - *Evidence-based probability* from the 15 technical signals plus capped
     adjustments for relative strength vs BTC, 30-day log-price trend
     regression (slope, R², trend-line projection), volume-profile point of
     control, and whale-size volume proxy; Fibonacci retracement/extension
@@ -250,3 +250,28 @@ docs/              Static GitHub Pages version (browser-only, same features, PWA
 ## License
 
 MIT © Qunbar Ayyaz — see [LICENSE](LICENSE).
+
+## Deep audit, bug fixes and performance (Dec 2026)
+
+- Correctness: Wilder RSI/ADX (flat-market RSI is 50, not 100), VWAP weighted
+  by base volume, EMA seeded from an SMA, multi-timeframe agreement now counts
+  in the Analyzer bullish %, S/R touches must be separated in time, ladder
+  prices never go negative, liquidation warning quotes the isolated distance
+  even in cross mode, maintenance rate 0% is honoured, denylisted symbols
+  (stablecoins/leveraged/stock contracts) are rejected with an explanation,
+  notification cooldown coins stay eligible to alert later, stored
+  recent/watchlist/alert symbols are validated, and single quotes are escaped
+  in inline handlers.
+- Performance: upstream requests time out and retry once on network/5xx (never
+  on 429), identical concurrent work is deduplicated, candle responses are
+  cached (45s for 15m, 120s otherwise), early+revival scans run in parallel,
+  Analyzer timeframes fetch in parallel, astro event scans reuse daily body
+  positions, the Node server gzips large responses (All Coins ~187KB -> ~33KB
+  on the wire in testing), tab data is reused for 60s, coin search is
+  debounced and renders at most 100 rows, and the service worker uses
+  stale-while-revalidate for the app shell (cache v6).
+- Robustness: request race guards when switching coins quickly, busy guards
+  and retry buttons on scan tabs, a failed revival check no longer retries
+  every minute, API/static responses carry security headers, and only
+  GET/HEAD are accepted by the Node server.
+- Run the offline checks with `npm test`.

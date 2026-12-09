@@ -5,7 +5,7 @@
    throws on `new Notification()` from the page. There is no push server,
    so fully-closed push alerts are not possible; periodic background sync
    is best-effort and Chrome may limit it. */
-const CACHE='crypto-analyzer-v5';
+const CACHE='crypto-analyzer-v6';
 const SHELL=['.','index.html','styles.css','app.js','manifest.webmanifest','icons/icon.svg'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
@@ -13,8 +13,15 @@ self.addEventListener('fetch',e=>{
   const url=new URL(e.request.url);
   if(e.request.method!=='GET'||url.origin!==self.location.origin)return; // live data: network only
   if(url.pathname.includes('/api/'))return;
-  e.respondWith(fetch(e.request).then(r=>{const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));return r;})
-    .catch(()=>caches.match(e.request,{ignoreSearch:true}).then(r=>r||caches.match('index.html'))));
+  // Stale-while-revalidate for the app shell: instant repeat loads,
+  // refreshed in the background; only successful responses are cached.
+  e.respondWith(caches.match(e.request,{ignoreSearch:true}).then(cached=>{
+    const network=fetch(e.request).then(r=>{
+      if(r.ok){const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));}
+      return r;});
+    if(cached){network.catch(()=>{});return cached;}
+    return network.catch(()=>caches.match('index.html'));
+  }));
 });
 self.addEventListener('notificationclick',e=>{
   e.notification.close();

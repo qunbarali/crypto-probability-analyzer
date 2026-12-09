@@ -5,7 +5,7 @@
 <header><h1>Crypto Probability Analyzer</h1>
 <p class="sub">Bullish / bearish probability, price-level ladder, Deep Direction (math + separate experimental astro lean), market scan and level watch — live public data, no API key.
 Analysis only, demo trading only, not financial advice. This is the free static web version — it runs entirely in your browser, no server, no sign-up.</p></header>
-<nav>
+<nav aria-label="Analyzer sections">
 <button data-tab="analyzer" class="active">Analyzer</button>
 <button data-tab="levels">Level Watch</button>
 <button data-tab="scan">Market Scan</button>
@@ -17,9 +17,9 @@ Analysis only, demo trading only, not financial advice. This is the free static 
 <main>
 <section id="tab-analyzer">
   <form id="analyze-form"><input id="symbol" value="BTC" aria-label="Coin symbol" placeholder="Coin, e.g. BTC">
-  <select id="tf"><option>15m</option><option>1h</option><option selected>4h</option><option>1d</option></select>
+  <select id="tf" aria-label="Timeframe"><option>15m</option><option>1h</option><option selected>4h</option><option>1d</option></select>
   <button type="submit">Analyze</button><button type="button" id="watch-add">Add to watchlist</button></form>
-  <div id="recent"></div><div id="result">Loading…</div>
+  <div id="recent"></div><div id="result" aria-live="polite">Loading…</div>
 </section>
 <section id="tab-levels" hidden><button id="levels-refresh">Refresh Level Watch</button>
   <h2>Breakout alerts</h2><div id="alerts"></div>
@@ -33,7 +33,7 @@ Analysis only, demo trading only, not financial advice. This is the free static 
   <button id="notify-test" hidden>Send test notification</button>
   <button id="install-app" hidden>Install app</button>
   <p id="notify-status" class="sub"></p>
-  <div id="revival">Loading…</div>
+  <div id="revival" aria-live="polite">Loading…</div>
 </section>
 <section id="tab-deep" hidden>
   <h2>Deep Direction — mathematical + astrological calculations</h2>
@@ -41,7 +41,7 @@ Analysis only, demo trading only, not financial advice. This is the free static 
   <form id="deep-form"><input id="deep-symbol" value="BTC" list="coin-suggestions" aria-label="Coin name or symbol" placeholder="Coin name or symbol, e.g. BTC or bitcoin">
   <datalist id="coin-suggestions"></datalist>
   <button type="submit">Deep analyze</button></form>
-  <div id="deep-result">Enter a coin and press Deep analyze.</div>
+  <div id="deep-result" aria-live="polite">Enter a coin and press Deep analyze.</div>
 </section>
 <section id="tab-liquidation" hidden>
   <h2>Liquidation Calculator — futures long / short</h2>
@@ -61,7 +61,7 @@ Analysis only, demo trading only, not financial advice. This is the free static 
   <p id="liq-price-status" class="sub"></p>
   <div id="liq-result">Loading BTC live price…</div>
 </section>
-<section id="tab-coins" hidden><input id="coin-search" placeholder="Search coins…"><p id="coins-note" class="sub"></p><div id="coins">Loading…</div></section>
+<section id="tab-coins" hidden><input id="coin-search" type="search" aria-label="Search coins" placeholder="Search coins…"><p id="coins-note" class="sub"></p><div id="coins">Loading…</div></section>
 </main>
 <footer>Data fetched live in your browser: USDT perpetuals and funding via Gate.io public API (mirrors the Binance perp universe; Binance futures API is geo-blocked in some regions),
 spot via Binance public data API (data-api.binance.vision) with Gate.io spot fallback. Browser notifications work while this page/app is open or installed and running; a static GitHub Pages site has no push server, so it cannot send alerts when fully closed. Watchlist and alerts are saved in your browser only. Stock/index/commodity contracts are filtered by a denylist — a few can still slip through,

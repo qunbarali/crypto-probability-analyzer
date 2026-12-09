@@ -6,26 +6,28 @@
 
 // ---- Indicators (ported from lib/indicators.js) ----
 const avg=a=>a.reduce((s,x)=>s+x,0)/(a.length||1);
-function emaSeries(v,p){const k=2/(p+1);let e=v[0];return v.map(x=>e=x*k+e*(1-k));}
+function emaSeries(v,p){const k=2/(p+1);const out=new Array(v.length);let e=avg(v.slice(0,Math.min(p,v.length)));for(let i=0;i<v.length;i++){e=i<p?e:v[i]*k+e*(1-k);out[i]=e;}return out;}
 const last=a=>a[a.length-1];
-function rsi(c,p=14){if(c.length<p+1)return 50;let g=0,l=0;for(let i=c.length-p;i<c.length;i++){const d=c[i]-c[i-1];if(d>0)g+=d;else l-=d;}if(l===0)return 100;const rs=(g/p)/(l/p);return 100-100/(1+rs);}
+function rsi(c,p=14){if(c.length<p+1)return 50;let g=0,l=0;for(let i=1;i<=p;i++){const d=c[i]-c[i-1];if(d>0)g+=d;else l-=d;}g/=p;l/=p;for(let i=p+1;i<c.length;i++){const d=c[i]-c[i-1];g=(g*(p-1)+Math.max(d,0))/p;l=(l*(p-1)+Math.max(-d,0))/p;}if(l===0)return g===0?50:100;return 100-100/(1+g/l);}
 function atr(candles,p=14){const trs=[];for(let i=1;i<candles.length;i++){const c=candles[i],pc=candles[i-1].c;trs.push(Math.max(c.h-c.l,Math.abs(c.h-pc),Math.abs(c.l-pc)));}return avg(trs.slice(-p));}
 function macd(c){const f=emaSeries(c,12),s=emaSeries(c,26);const line=f.map((x,i)=>x-s[i]);const sig=emaSeries(line,9);return{macd:last(line),signal:last(sig),hist:last(line)-last(sig)};}
 function bollinger(c,p=20){const s=c.slice(-p),m=avg(s);const sd=Math.sqrt(avg(s.map(x=>(x-m)**2)));return{mid:m,upper:m+2*sd,lower:m-2*sd,pctB:sd?(last(c)-(m-2*sd))/(4*sd):0.5};}
 function stochastic(candles,p=14){const s=candles.slice(-p);const hh=Math.max(...s.map(x=>x.h)),ll=Math.min(...s.map(x=>x.l));const k=hh===ll?50:100*(last(candles).c-ll)/(hh-ll);const ks=[];for(let i=Math.max(0,candles.length-5);i<candles.length;i++){const w=candles.slice(Math.max(0,i-p+1),i+1);const h=Math.max(...w.map(x=>x.h)),l=Math.min(...w.map(x=>x.l));ks.push(h===l?50:100*(candles[i].c-l)/(h-l));}return{k,d:avg(ks.slice(-3))};}
-function adx(candles,p=14){let tr=0,pdm=0,mdm=0;const s=candles.slice(-p-1);for(let i=1;i<s.length;i++){const up=s[i].h-s[i-1].h,dn=s[i-1].l-s[i].l;pdm+=up>dn&&up>0?up:0;mdm+=dn>up&&dn>0?dn:0;tr+=Math.max(s[i].h-s[i].l,Math.abs(s[i].h-s[i-1].c),Math.abs(s[i].l-s[i-1].c));}const pdi=tr?100*pdm/tr:0,mdi=tr?100*mdm/tr:0;const dx=(pdi+mdi)?100*Math.abs(pdi-mdi)/(pdi+mdi):0;return{adx:dx,plusDI:pdi,minusDI:mdi};}
-function vwap(candles){let pv=0,v=0;for(const c of candles.slice(-50)){const tp=(c.h+c.l+c.c)/3;pv+=tp*(c.quoteVolume||c.volume*c.c);v+=(c.quoteVolume||c.volume*c.c);}return v?pv/v:last(candles).c;}
+function adx(candles,p=14){if(candles.length<p+2)return{adx:0,plusDI:0,minusDI:0};let tr=0,pdm=0,mdm=0,adxVal=null;for(let i=1;i<candles.length;i++){const c=candles[i],pc=candles[i-1];const up=c.h-pc.h,dn=pc.l-c.l;const p1=up>dn&&up>0?up:0,m1=dn>up&&dn>0?dn:0;const t1=Math.max(c.h-c.l,Math.abs(c.h-pc.c),Math.abs(c.l-pc.c));if(i<=p){tr+=t1;pdm+=p1;mdm+=m1;}else{tr=tr-tr/p+t1;pdm=pdm-pdm/p+p1;mdm=mdm-mdm/p+m1;}if(i>=p){const pdi=tr?100*pdm/tr:0,mdi=tr?100*mdm/tr:0;const dx=(pdi+mdi)?100*Math.abs(pdi-mdi)/(pdi+mdi):0;adxVal=adxVal===null?dx:(adxVal*(p-1)+dx)/p;if(i===candles.length-1)return{adx:adxVal,plusDI:pdi,minusDI:mdi};}}return{adx:adxVal||0,plusDI:0,minusDI:0};}
+function vwap(candles){let pv=0,v=0;for(const c of candles.slice(-50)){const tp=(c.h+c.l+c.c)/3;const bv=c.volume>0?c.volume:(tp>0?(c.quoteVolume||0)/tp:0);pv+=tp*bv;v+=bv;}return v?pv/v:last(candles).c;}
 function obv(candles){let o=0;const series=[0];for(let i=1;i<candles.length;i++){o+=candles[i].c>candles[i-1].c?candles[i].volume:candles[i].c<candles[i-1].c?-candles[i].volume:0;series.push(o);}return{value:o,ema:last(emaSeries(series,20))};}
 function ichimoku(candles){const mid=(n)=>{const s=candles.slice(-n);return (Math.max(...s.map(x=>x.h))+Math.min(...s.map(x=>x.l)))/2;};return{tenkan:mid(9),kijun:mid(26)};}
 function divergence(candles){const c=candles.map(x=>x.c);const rNow=rsi(c),rPrev=rsi(c.slice(0,-10));const pNow=last(c),pPrev=c[c.length-11]||pNow;if(pNow<pPrev&&rNow>rPrev+3)return'bullish';if(pNow>pPrev&&rNow<rPrev-3)return'bearish';return'none';}
 function candlePattern(candles){const c=last(candles),p=candles[candles.length-2];if(!p)return'none';const body=Math.abs(c.c-c.o),range=c.h-c.l||1e-12;const upper=c.h-Math.max(c.c,c.o),lower=Math.min(c.c,c.o)-c.l;if(body/range<0.1)return'doji';if(c.c>c.o&&p.c<p.o&&c.c>=p.o&&c.o<=p.c)return'bullish engulfing';if(c.c<c.o&&p.c>p.o&&c.c<=p.o&&c.o>=p.c)return'bearish engulfing';if(lower>2*body&&upper<body)return'hammer';if(upper>2*body&&lower<body)return'shooting star';return'none';}
 // Strong S/R: swing highs/lows clustered within 0.5 ATR, touches >= 2
-function strongLevels(candles){const a=atr(candles)||last(candles).c*0.01;const pts=[];for(let i=2;i<candles.length-2;i++){const c=candles[i];if(c.h>=candles[i-1].h&&c.h>=candles[i+1].h&&c.h>=candles[i-2].h&&c.h>=candles[i+2].h)pts.push({price:c.h,type:'resistance'});if(c.l<=candles[i-1].l&&c.l<=candles[i+1].l&&c.l<=candles[i-2].l&&c.l<=candles[i+2].l)pts.push({price:c.l,type:'support'});}const clusters=[];for(const pt of pts){const cl=clusters.find(x=>x.type===pt.type&&Math.abs(x.price-pt.price)<=0.5*a);if(cl){cl.touches++;cl.price=(cl.price*(cl.touches-1)+pt.price)/cl.touches;}else clusters.push({price:pt.price,type:pt.type,touches:1});}return clusters.filter(x=>x.touches>=2).sort((x,y)=>x.price-y.price);}
+function strongLevels(candles){const a=atr(candles)||last(candles).c*0.01;const pts=[];for(let i=2;i<candles.length-2;i++){const c=candles[i];if(c.h>=candles[i-1].h&&c.h>=candles[i+1].h&&c.h>=candles[i-2].h&&c.h>=candles[i+2].h)pts.push({price:c.h,type:'resistance',i});if(c.l<=candles[i-1].l&&c.l<=candles[i+1].l&&c.l<=candles[i-2].l&&c.l<=candles[i+2].l)pts.push({price:c.l,type:'support',i});}const clusters=[];for(const pt of pts){const cl=clusters.find(x=>x.type===pt.type&&Math.abs(x.price-pt.price)<=0.5*a);if(cl){if(pt.i-cl.lastI>=3){cl.touches++;cl.lastI=pt.i;cl.price=(cl.price*(cl.touches-1)+pt.price)/cl.touches;}}else clusters.push({price:pt.price,type:pt.type,touches:1,lastI:pt.i});}return clusters.filter(x=>x.touches>=2).map(({price,type,touches})=>({price,type,touches})).sort((x,y)=>x.price-y.price);}
 const I={avg,emaSeries,last,rsi,atr,macd,bollinger,stochastic,adx,vwap,obv,ichimoku,divergence,candlePattern,strongLevels};
 
 // ---- Analysis (ported from lib/analysis.js) ----
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function analyzeCandles(candles,opts={}){
+  candles=(candles||[]).filter(c=>c&&isFinite(c.c)&&c.c>0&&isFinite(c.h)&&isFinite(c.l));
+  if(candles.length<30)throw new Error('Not enough candle history for this coin/timeframe ('+candles.length+' candles).');
   const closes=candles.map(c=>c.c),price=I.last(closes),a=I.atr(candles)||price*0.01;
   const ema7=I.last(I.emaSeries(closes,7)),ema25=I.last(I.emaSeries(closes,25)),ema99=I.last(I.emaSeries(closes,99));
   const r=I.rsi(closes),m=I.macd(closes),bb=I.bollinger(closes),st=I.stochastic(candles),ad=I.adx(candles);
@@ -58,12 +60,16 @@ function analyzeCandles(candles,opts={}){
   else if(sup){srDetail=`Nearest strong support ${sup.price.toPrecision(5)} (${sup.touches} touches)`;srVote=0.2;}
   else if(res){srDetail=`Nearest strong resistance ${res.price.toPrecision(5)} (${res.touches} touches)`;srVote=-0.2;}
   add('Support/resistance proximity',srVote,1.5,srDetail);
+  if(opts.mtf&&opts.mtf.length){const prelim=S.reduce((s,x)=>s+x.vote*x.weight,0)/S.reduce((s,x)=>s+x.weight,0);
+    const agree=opts.mtf.filter(v=>(v.bullish>=50)===(prelim>=0)).length;
+    add('Multi-timeframe agreement',(agree/opts.mtf.length-0.5)*2*(prelim>=0?1:-1),2,
+      opts.mtf.map(v=>v.tf+' '+v.bullish+'% bullish').join(' · '));}
   const wsum=S.reduce((s,x)=>s+x.weight,0),score=S.reduce((s,x)=>s+x.vote*x.weight,0)/wsum;
   const bullish=Math.round(clamp(50+score*45,5,95));
   // Probability ladder: strong levels first, filled with ATR steps; chance decays with distance, tilted by score
   function ladder(dir){const out=[];const lv=levels.filter(l=>(dir>0?l.price>price:l.price<price)&&Math.abs(l.price-price)<=6*a).sort((x,y)=>dir>0?x.price-y.price:y.price-x.price);
     for(const l of lv.slice(0,4))out.push({price:l.price,touches:l.touches});
-    let step=1;while(out.length<4){const p=price+dir*a*step*1.5;if(!out.some(o=>Math.abs(o.price-p)<0.4*a))out.push({price:p,touches:0});step++;}
+    let step=1;while(out.length<4&&step<40){const p=price+dir*a*step*1.5;if(p>0&&!out.some(o=>Math.abs(o.price-p)<0.4*a))out.push({price:p,touches:0});step++;}
     out.sort((x,y)=>dir>0?x.price-y.price:y.price-x.price);
     return out.slice(0,4).map(o=>{const dist=Math.abs(o.price-price)/a;const base=88*Math.exp(-0.45*dist);const tilt=1+dir*score*0.35;return{price:o.price,touches:o.touches,chance:Math.round(clamp(base*tilt,3,95))};});}
   return{price,bullish,bearish:100-bullish,score,atr:a,rsi:r,adx:ad.adx,stochK:st.k,vwapDistPct:((price-vw)/vw)*100,
@@ -104,9 +110,32 @@ const GATE='https://api.gateio.ws/api/v4';
 const DENYLIST=new Set(['NVDA','NVDAB','TSLA','TSLAB','SPY','QQQ','COIN','MSTR','MSTRB','SOXL','SKHYNIX','OPENAI','WDC','AAPL','MSFT','AMZN','GOOGL','GOOG','META','AMD','INTC','NFLX','BABA','XAU','XAG','WTI','BRENT','USOIL','UKOIL','NATGAS','SPX','NDX','DJI','VIX','EUR','GBP','JPY','SOXS','CL','BZ','MU','EWY','SPCX','SKHY','SNDK','DRAM','ITA','MRVL','HOOD','TQQQ','TQQQX','SQQQ','PLTR','AVGO','ORCL','SMCI']);
 const STABLES=new Set(['USDC','FDUSD','DAI','TUSD','USDP','PYUSD','USDD','FRAX','LUSD','GUSD','BUSD','USD1','USDE']);
 const isDenied=sym=>DENYLIST.has(sym)||STABLES.has(sym)||/(3L|3S|5L|5S)$/.test(sym);
-async function getJSON(url){const r=await fetch(url);if(!r.ok)throw new Error(r.status+' '+url);return r.json();}
-const _cache=new Map();
-async function cached(key,ttl,fn){const hit=_cache.get(key);if(hit&&Date.now()-hit.t<ttl)return hit.v;const v=await fn();_cache.set(key,{t:Date.now(),v});return v;}
+async function getJSON(url,timeoutMs=10000){
+  let lastErr;
+  for(let attempt=0;attempt<2;attempt++){
+    const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),timeoutMs);
+    try{const r=await fetch(url,{signal:ctrl.signal});
+      if(!r.ok){const e=new Error(`${r.status} ${url.split('?')[0]}`);e.status=r.status;throw e;}
+      return await r.json();
+    }catch(e){lastErr=e;
+      // Retry once on network/timeout/5xx only; never retry 4xx (incl. 429 rate-limit).
+      if(e.status&&e.status<500)break;
+      if(attempt===0)await new Promise(res=>setTimeout(res,400));
+    }finally{clearTimeout(timer);}
+  }
+  throw lastErr&&lastErr.name==='AbortError'?new Error('Upstream data request timed out — please retry.'):lastErr;
+}
+const _cache=new Map();const inflight=new Map();
+async function cached(key,ttl,fn){
+  const hit=_cache.get(key);if(hit&&Date.now()-hit.t<ttl)return hit.v;
+  if(inflight.has(key))return inflight.get(key); // dedupe concurrent identical work
+  const p=(async()=>{const v=await fn();
+    if(v!=null){_cache.set(key,{t:Date.now(),v});
+      if(_cache.size>300)for(const k of _cache.keys()){_cache.delete(k);if(_cache.size<=250)break;}}
+    return v;})();
+  inflight.set(key,p);
+  try{return await p;}finally{inflight.delete(key);}
+}
 async function perpTickers(){return cached('perp',60000,async()=>{
   const rows=await getJSON(`${GATE}/futures/usdt/tickers`);const out={};
   for(const r of rows){const sym=r.contract.replace(/_USDT$/,'');if(isDenied(sym))continue;
@@ -123,33 +152,40 @@ async function spotTickers(){return cached('spot',60000,async()=>{
     return out;}});}
 async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spotTickers()]);const map={};
   for(const s of Object.values(spot))map[s.symbol]={...s};
-  for(const p of Object.values(perp))map[p.symbol]={...(map[p.symbol]||{}),...p,spot:!!(map[p.symbol]&&map[p.symbol].spot),perp:true};
+  for(const p of Object.values(perp)){const s=map[p.symbol];
+    // Price/volume/change from whichever market is more liquid; funding only exists on perps.
+    map[p.symbol]=s&&(s.usdtVolume||0)>(p.usdtVolume||0)
+      ?{...s,funding:p.funding,perp:true,spot:true}
+      :{...(s||{}),...p,spot:!!(s&&s.spot),perp:true};}
   return Object.values(map).filter(c=>c.price>0).sort((a,b)=>(b.usdtVolume||0)-(a.usdtVolume||0));}
 async function coinsData(){return{coins:await allCoins(),note:'Binance spot USDT pairs via Binance public data API (Gate.io spot fallback where Binance is unreachable) plus USDT perpetuals mirrored via Gate.io, fetched live in your browser. Stock/index/commodity contracts filtered by denylist — a few can still slip through.'};}
 async function candles(symbol,interval,limit=200){
+  if(!/^[A-Z0-9]{1,20}$/.test(symbol))throw new Error('Invalid symbol');
+  const ttl=interval==='15m'?45000:120000;
+  return cached(`candles-${symbol}-${interval}-${limit}`,ttl,async()=>{
   try{const rows=await getJSON(`${GATE}/futures/usdt/candlesticks?contract=${symbol}_USDT&interval=${interval}&limit=${limit}`);
-    if(Array.isArray(rows)&&rows.length>=30)return{source:'Gate.io USDT perpetual',candles:rows.map(r=>({t:r.t,o:+r.o,h:+r.h,l:+r.l,c:+r.c,volume:+r.v,quoteVolume:+r.sum}))};}
-  catch(e){/* fall through to spot */}
+    if(Array.isArray(rows)&&rows.length>=30)return{source:'Gate.io USDT perpetual',candles:rows.map(r=>({t:r.t,o:+r.o,h:+r.h,l:+r.l,c:+r.c,volume:+r.v,quoteVolume:+r.sum})).filter(c=>c.c>0)};}
+  catch(e){if(e.status===429)throw e;/* fall through to spot */}
   const rows=await getJSON(`${GATE}/spot/candlesticks?currency_pair=${symbol}_USDT&interval=${interval}&limit=${limit}`);
-  return{source:'Gate.io spot',candles:rows.map(r=>({t:+r[0],quoteVolume:+r[1],c:+r[2],h:+r[3],l:+r[4],o:+r[5],volume:+r[6]}))};
+  if(!Array.isArray(rows)||!rows.length)throw new Error(`No candle data for ${symbol}`);
+  return{source:'Gate.io spot',candles:rows.map(r=>({t:+r[0],quoteVolume:+r[1],c:+r[2],h:+r[3],l:+r[4],o:+r[5],volume:+r[6]})).filter(c=>c.c>0)};
+  });
 }
 async function analyzeSymbol(symbol,tf='4h'){
   const resolved=await resolveSymbol(symbol);symbol=resolved.symbol;
   const coins=resolved.coins;const meta=coins.find(c=>c.symbol===symbol)||null;
-  const main=await candles(symbol,tf);
-  const result=analyzeCandles(main.candles,{funding:meta?meta.funding:null});
-  const timeframes={};
-  await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{const d=t===tf?main:await candles(symbol,t,150);
-    const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};}catch(e){}}));
-  const tfVals=Object.values(timeframes).map(x=>x.bullish);
-  if(tfVals.length){const agree=tfVals.filter(v=>(v>=50)===(result.bullish>=50)).length;
-    result.signals.push({name:'Multi-timeframe agreement',vote:(agree/tfVals.length-0.5)*2*(result.bullish>=50?1:-1),weight:2,
-      detail:Object.entries(timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · ')});}
+  const [main,...tfData]=await Promise.all([candles(symbol,tf),
+    ...['15m','1h','4h','1d'].map(t=>t===tf?Promise.resolve(null):candles(symbol,t,150).catch(()=>null))]);
+  const timeframes={};const mtf=[];
+  ['15m','1h','4h','1d'].forEach((t,i)=>{const d=t===tf?main:tfData[i];if(!d)return;
+    try{const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});
+      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
+  const result=analyzeCandles(main.candles,{funding:meta?meta.funding:null,mtf});
   return{symbol,timeframe:tf,source:main.source,meta,...result,timeframes,
     disclaimer:'Indicator-based estimate only. Analysis only, demo trading only, not financial advice.'};
 }
 async function scanPool(n=36){const coins=await allCoins();const top=coins.slice(0,n);
-  const movers=[...coins].sort((a,b)=>Math.abs(b.change24h)-Math.abs(a.change24h)).slice(0,12);
+  const movers=coins.filter(c=>(c.usdtVolume||0)>=500000&&c.change24h!=null).sort((a,b)=>Math.abs(b.change24h)-Math.abs(a.change24h)).slice(0,12);
   const seen=new Set(),pool=[];for(const c of[...top,...movers])if(!seen.has(c.symbol)){seen.add(c.symbol);pool.push(c);}return pool;}
 async function mapLimit(items,limit,fn){const out=[];let i=0;await Promise.all(Array.from({length:limit},async()=>{while(i<items.length){const idx=i++;try{out[idx]=await fn(items[idx]);}catch(e){out[idx]=null;}}}));return out.filter(Boolean);}
 async function marketScan(){const pool=await scanPool(36);
@@ -248,7 +284,7 @@ function earlyCandidates(coins,nowMs=Date.now()){
   const dead=liquid.filter(c=>(c.usdtVolume||0)<=1000000&&Math.abs(c.change24h)<5)
     .sort((a,b)=>a.symbol.localeCompare(b.symbol));
   const offset=dead.length?(Math.floor(nowMs/600000)*32)%dead.length:0; // rotate every 10-min check
-  const rotating=dead.slice(offset,offset+32);
+  const rotating=dead.length<=32?dead:[...dead.slice(offset,offset+32),...dead.slice(0,Math.max(0,offset+32-dead.length))];
   const seen=new Set(),pool=[];
   for(const c of[...modest,...quietBand,...rotating])
     if(!seen.has(c.symbol)){seen.add(c.symbol);pool.push(c);}
@@ -304,14 +340,15 @@ const EARLY_RULES='Early activity: dead/quiet listed coins (quiet baseline up to
 
 async function revivalScanRaw(){const coins=await allCoins();
   const earlySel=earlyCandidates(coins);
-  const earlyRows=await mapLimit(earlySel.pool,8,async c=>{const d=await candles(c.symbol,'15m',120);
-    const r=scoreEarly(c,d.candles,earlySel.gainRank.get(c.symbol));
-    return r?{...r,source:d.source}:null;});
-  const early=earlyList(earlyRows);
   const {pool,gainRank}=revivalCandidates(coins,40);
-  const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'1d',200);
-    const r=scoreRevival(c,d.candles,gainRank.get(c.symbol));
-    return r?{...r,source:d.source}:null;});
+  const [earlyRows,rows]=await Promise.all([
+    mapLimit(earlySel.pool,8,async c=>{const d=await candles(c.symbol,'15m',120);
+      const r=scoreEarly(c,d.candles,earlySel.gainRank.get(c.symbol));
+      return r?{...r,source:d.source}:null;}),
+    mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'1d',200);
+      const r=scoreRevival(c,d.candles,gainRank.get(c.symbol));
+      return r?{...r,source:d.source}:null;})]);
+  const early=earlyList(earlyRows);
   const scored=rows.filter(Boolean).sort((a,b)=>b.revivalScore-a.revivalScore);
   const revival=scored.filter(r=>r.volumeMultiple>=1.8&&(r.change24h||0)>=5&&r.revivalScore>=35).slice(0,25);
   const liquid=coins.filter(c=>c.price>0&&(c.usdtVolume||0)>=50000&&c.change24h!=null).sort((a,b)=>b.change24h-a.change24h);
@@ -414,10 +451,11 @@ function bodiesAt(date){
   const bodies=[{name:'Sun',longitude:+sun.toFixed(3),...signOf(sun)},
                 {name:'Moon',longitude:+moon.longitude.toFixed(3),latitude:+moon.latitude.toFixed(3),
                  distanceKm:moon.distanceKm,...signOf(moon.longitude)}];
+  const tomorrow=new Date(date.getTime()+86400000);
+  const earthNext=heliocentric('Earth',tomorrow);
   for(const name of PLANETS){
     const lon=planetLongitude(name,date,earth);
-    const tomorrow=new Date(date.getTime()+86400000);
-    const lonNext=planetLongitude(name,tomorrow);
+    const lonNext=planetLongitude(name,tomorrow,earthNext);
     bodies.push({name,longitude:+lon.toFixed(3),...signOf(lon),
       retrograde:angDiff(lonNext,lon)<0,
       motionDegPerDay:+angDiff(lonNext,lon).toFixed(4)});
@@ -525,10 +563,12 @@ function upcomingEvents(fromDate,days=30,opts={}){
   // Exact major aspects (separation crossing the aspect angle), daily sampling
   const watched=[['Sun','Jupiter'],['Sun','Saturn'],['Sun','Mars'],['Moon','Jupiter'],
     ['Venus','Jupiter'],['Mars','Jupiter'],['Mars','Saturn'],['Jupiter','Saturn'],['Sun','Mercury'],['Sun','Venus']];
+  const dayCache=new Map();
+  const bodiesOnDay=t=>{if(!dayCache.has(t))dayCache.set(t,bodiesAt(new Date(t)));return dayCache.get(t);};
   for(const [an,bn] of watched){
     let prevSep=null;
     for(let t=start;t<=end;t+=86400000){
-      const bodies=bodiesAt(new Date(t));
+      const bodies=bodiesOnDay(t);
       const a=bodies.find(x=>x.name===an),b=bodies.find(x=>x.name===bn);
       const sep=Math.abs(angDiff(a.longitude,b.longitude));
       if(prevSep!==null)for(const asp of ASPECTS){
@@ -593,7 +633,7 @@ function astroAnalysis(now,launch){
   const aspects=aspectsBetween(bodies);
   let natal=null,transitAspects=null,cycles=null,upcomingTransits=null;
   const launchDate=launch instanceof Date?launch:(launch&&launch.date?new Date(launch.date):null);
-  if(launchDate&&!isNaN(launchDate)){
+  if(launchDate&&!isNaN(launchDate)&&launchDate<=now){
     const natalBodies=bodiesAt(launchDate);
     natal={basis:(launch&&launch.source)||'First available daily candle in fetched exchange history — a proxy chart, NOT a verified coin launch/genesis date',
       date:launchDate.toISOString(),bodies:natalBodies,
@@ -630,7 +670,7 @@ function fibonacci(candles){
   const retr=[0.236,0.382,0.5,0.618,0.786].map(r=>({ratio:r,
     price:uptrend?hi-range*r:lo+range*r}));
   const ext=[1.272,1.618,2.0].map(r=>({ratio:r,
-    price:uptrend?lo+range*r:hi-range*r}));
+    price:Math.max(uptrend?lo+range*r:hi-range*r,0)}));
   return{swingHigh:hi,swingLow:lo,uptrend,retracements:retr,extensions:ext,
     basis:'Highest high / lowest low of the last 90 daily candles'};
 }
@@ -658,7 +698,7 @@ function regression(daily,days){
 }
 function volatility(daily,candles4h){
   const closes=daily.map(c=>c.c);
-  const rets=[];for(let i=1;i<closes.length;i++)rets.push(Math.log(closes[i]/closes[i-1]));
+  const rets=[];for(let i=1;i<closes.length;i++)if(closes[i]>0&&closes[i-1]>0)rets.push(Math.log(closes[i]/closes[i-1]));
   const last30=rets.slice(-30),m=I.avg(last30);
   const sd=Math.sqrt(I.avg(last30.map(r=>(r-m)**2)));
   const a=I.atr(candles4h),price=I.last(closes);
@@ -762,7 +802,7 @@ function volumeTargets(daily,price,meta){
     const coeffs=impactCoefficients(direction);
     // Fallback: typical daily move (std of log returns) at ~1x quiet volume.
     const rets=[];for(let i=Math.max(1,daily.length-60);i<daily.length;i++)
-      rets.push(Math.log(daily[i].c/daily[i-1].c));
+      if(daily[i].c>0&&daily[i-1].c>0)rets.push(Math.log(daily[i].c/daily[i-1].c));
     const mean=rets.reduce((a,b)=>a+b,0)/(rets.length||1);
     const sd=Math.sqrt(rets.reduce((a,r)=>a+(r-mean)**2,0)/(rets.length||1))||0.02;
     const fallback=clamp(sd,0.002,0.25);
@@ -798,7 +838,7 @@ function volumeTargets(daily,price,meta){
   const example20=presets.find(r=>r.movePct===20);
   return{
     currentPrice:price,current24hVolumeUsdt:Math.round(current24h),
-    current24hCoinVolume:coinVolume24h!=null?Math.round(coinVolume24h):null,
+    current24hCoinVolume:coinVolume24h!=null?+(+coinVolume24h).toPrecision(6):null,
     quietAverageDailyVolumeUsdt:Math.round(quietAvg),
     currentMultipleVsQuiet:+(current24h/quietAvg).toFixed(2),
     model:{up:upModel,down:downModel,
@@ -823,7 +863,7 @@ function volumeTargets(daily,price,meta){
 function liquidation(input){
   const wallet=+input.wallet,margin=+input.margin,entry=+input.entryPrice;
   const leverage=clamp(+input.leverage||1,1,200);
-  const maintenanceRate=clamp((+input.maintenanceRatePct||0.5)/100,0,0.5);
+  const maintenanceRate=clamp((input.maintenanceRatePct==null||input.maintenanceRatePct===''?0.5:+input.maintenanceRatePct)/100,0,0.5);
   if(!(wallet>0&&margin>0&&entry>0))return{error:'Wallet, margin and entry price must all be above 0.'};
   if(margin>wallet)return{error:'Margin used cannot be more than the futures wallet balance.'};
   const notional=margin*leverage,quantity=notional/entry;
@@ -855,9 +895,10 @@ function liquidation(input){
       shortLiquidated:p>=shortRow.moveToLiquidationPct};
   });
   const warnings=[];
-  if(leverage>=100)warnings.push(`At ${leverage}× isolated, liquidation is only about ${longRow.moveToLiquidationPct}% away — a tiny normal price wiggle can liquidate the position. Extremely risky.`);
-  else if(leverage>=50)warnings.push(`At ${leverage}× isolated, liquidation is only about ${longRow.moveToLiquidationPct}% away. Very risky.`);
-  else if(leverage>=20)warnings.push(`At ${leverage}× isolated, liquidation is about ${longRow.moveToLiquidationPct}% away. High risk.`);
+  const isoRow=rows.find(r=>r.direction==='long'&&r.mode==='isolated');
+  if(leverage>=100)warnings.push(`At ${leverage}× isolated, liquidation is only about ${isoRow.moveToLiquidationPct}% away — a tiny normal price wiggle can liquidate the position. Extremely risky.`);
+  else if(leverage>=50)warnings.push(`At ${leverage}× isolated, liquidation is only about ${isoRow.moveToLiquidationPct}% away. Very risky.`);
+  else if(leverage>=20)warnings.push(`At ${leverage}× isolated, liquidation is about ${isoRow.moveToLiquidationPct}% away. High risk.`);
   if(selMode==='cross')warnings.push('Cross margin puts the whole futures wallet behind this position — liquidation can lose far more than the margin used.');
   return{walletUsdt:wallet,marginUsdt:margin,leverage,entryPrice:entry,
     maintenanceRatePct:+(maintenanceRate*100).toFixed(4),
@@ -924,7 +965,7 @@ function deepAnalysis(input){
     evidence:{bullishPct:evidence,bearishPct:100-evidence,
       baseSignalBullishPct:base.bullish,adjustments,signals:base.signals,
       timeframes:timeframes||null,
-      method:'16 technical signals (EMA, RSI, MACD, momentum, volume, Bollinger, funding, ADX, Stochastic, VWAP, OBV, Ichimoku, divergence, candlestick, S/R proximity) + capped adjustments for relative strength vs BTC, 30d trend regression, volume profile position and whale-size volume proxy'},
+      method:'15 technical signals (EMA, RSI, MACD, momentum, volume, Bollinger, funding, ADX, Stochastic, VWAP, OBV, Ichimoku, divergence, candlestick, S/R proximity) + capped adjustments for relative strength vs BTC, 30d trend regression, volume profile position and whale-size volume proxy'},
     astro:{leanBullishPct:astro.score.leanBullishPct,leanBearishPct:astro.score.leanBearishPct,
       weightInCombinedPct:10,...astro},
     combined:{bullishPct:combinedBullish,bearishPct:100-combinedBullish,
@@ -987,14 +1028,16 @@ async function openInterest(symbol){
   }catch(e){return null;}
 }
 async function resolveSymbol(raw){
-  const q=String(raw||'BTC').trim().toUpperCase().replace(/USDT$/,'').replace(/[^A-Z0-9 ]/g,'');
+  const q=String(raw||'BTC').trim().toUpperCase().replace(/\s+/g,' ').replace(/USDT$/,'').trim().replace(/[^A-Z0-9 ]/g,'').trim();
+  if(!q||q.length>30){const e=new Error('Enter a valid coin symbol or name, e.g. BTC or bitcoin.');e.status=400;throw e;}
+  if(isDenied(q)){const e=new Error(`"${q}" is filtered out (stablecoin, leveraged token, or non-crypto stock/index/commodity contract), not analyzed as a coin.`);e.status=400;throw e;}
   const coins=await allCoins().catch(()=>[]);
   if(coins.some(c=>c.symbol===q))return{symbol:q,coins};
-  try{const found=await getJSON(`https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(q)}`);
+  try{const found=await cached('cgsearch-'+q,300000,()=>getJSON(`https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(q)}`));
     for(const c of(found.coins||[])){const sym=String(c.symbol||'').toUpperCase();
       if(coins.some(x=>x.symbol===sym))return{symbol:sym,coins,resolvedFrom:q};}
   }catch(e){}
-  const suggestions=coins.filter(c=>c.symbol.includes(q.replace(/ /g,''))).slice(0,8).map(c=>c.symbol);
+  const needle=q.replace(/ /g,'');const suggestions=needle?coins.filter(c=>c.symbol.includes(needle)).slice(0,8).map(c=>c.symbol):[];
   throw new Error(`Coin "${q}" not found in Binance/Gate.io USDT listings.`+(suggestions.length?` Did you mean: ${suggestions.join(', ')}?`:''));
 }
 async function deepSymbol(rawSymbol){
@@ -1022,8 +1065,8 @@ const $=s=>document.querySelector(s);
 const fmt=n=>{if(n==null||!isFinite(n))return '—';const a=Math.abs(n);return a>=1000?Number(n).toLocaleString(undefined,{maximumFractionDigits:2}):a>=1?Number(n).toFixed(4):a>=0.01?Number(n).toFixed(6):Number(n).toPrecision(4);};
 const safeParse=(key,fallback)=>{try{const v=JSON.parse(localStorage.getItem(key)||'null');return v==null?fallback:v;}catch(e){return fallback;}};
 const validSym=s=>/^[A-Z0-9]{1,20}$/.test(s||'');
-const money=n=>n==null?'—':'$'+Number(n).toLocaleString(undefined,{maximumFractionDigits:0});
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money=n=>(n==null||!isFinite(n))?'—':(n<0?'-$':'$')+Math.abs(Number(n)).toLocaleString(undefined,{maximumFractionDigits:Math.abs(n)<1?4:0});
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 /* Static GitHub Pages version: all data fetched in-browser, analysis runs locally. */
 
 // Tabs
@@ -1033,13 +1076,15 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   if(b.dataset.tab==='levels')loadLevels();if(b.dataset.tab==='scan')loadScan();if(b.dataset.tab==='revival')loadRevival(false);if(b.dataset.tab==='coins')loadCoins();});
 
 // Analyzer
-let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];
+let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];recent=recent.filter(s=>validSym(s)).slice(0,10);if(!recent.length)recent=['BTC'];
 function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</button>`).join('');}
-async function runAnalyze(sym){
+let analyzeSeq=0;
+async function runAnalyze(sym){const seq=++analyzeSeq;
   sym=(sym||$('#symbol').value).trim().toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
+  if(!validSym(sym)&&!/^[A-Z0-9 ]{2,30}$/.test(sym)){$('#result').textContent='Enter a valid coin symbol or name, e.g. BTC or bitcoin.';return;}
   $('#result').textContent='Analyzing '+sym+'…';
-  try{const d=await analyzeSymbol(sym,$('#tf').value);
-    recent=[sym,...recent.filter(x=>x!==sym)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
+  try{const d=await analyzeSymbol(sym,$('#tf').value);if(seq!==analyzeSeq)return;
+    $('#symbol').value=d.symbol;recent=[d.symbol,...recent.filter(x=>x!==d.symbol)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
     const m=d.meta||{};
     const ladder=(rows,cls)=>rows.map(r=>`<tr><td>${fmt(r.price)}</td><td class="${cls}">${r.chance}%</td><td>${r.touches?r.touches+' touches':'ATR step'}</td></tr>`).join('');
     $('#result').innerHTML=`
@@ -1061,21 +1106,22 @@ $('#analyze-form').onsubmit=e=>{e.preventDefault();runAnalyze();};
 $('#tf').onchange=()=>runAnalyze();
 
 // Watchlist + breakout alerts feed (saved in your browser)
-let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];
-let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];
+let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];watch=[...new Set(watch.filter(s=>validSym(s)))].slice(0,50);
+let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];alerts=alerts.filter(a=>a&&validSym(a.symbol)).slice(0,100);
 function saveWatch(){localStorage.setItem('watchlist',JSON.stringify(watch));renderWatch();}
 function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</span><button onclick="removeWatch('${esc(s)}')">×</button>`).join(' '):'No coins yet — add one from the Analyzer tab.';
   $('#alerts').innerHTML=alerts.length?alerts.slice(0,20).map(a=>`<div class="card"><b>${esc(a.symbol)}</b> broke ${esc(a.kind)} at ${fmt(a.levelPrice)} — volume ${a.volumeMultiple}× average (${a.volumeConfirmed?'confirmed':'low / unconfirmed'}), ${a.touches} touches. <span class="sub">${esc(a.time)}</span></div>`).join(''):'No breakout alerts yet. Open Level Watch or press Refresh — new confirmed breaks of watchlist and most-traded coins are saved here.';}
 window.analyze=sym=>{document.querySelector('[data-tab=analyzer]').click();runAnalyze(sym);};
 window.removeWatch=s=>{watch=watch.filter(x=>x!==s);saveWatch();};
-$('#watch-add').onclick=()=>{const s=$('#symbol').value.toUpperCase().replace(/USDT$/,'');if(s&&!watch.includes(s))watch.push(s);saveWatch();alert(s+' added to watchlist');};
+$('#watch-add').onclick=()=>{const s=$('#symbol').value.trim().toUpperCase().replace(/USDT$/,'');if(!validSym(s)){$('#result').textContent='Enter a valid coin symbol first, then add it to the watchlist.';return;}if(!watch.includes(s))watch.push(s);saveWatch();$('#result').insertAdjacentHTML('afterbegin',`<p class="sub">${esc(s)} added to watchlist.</p>`);};
 
 // Level Watch
-async function loadLevels(){$('#levels').textContent='Scanning…';
+let levelsBusy=false,levelsLoadedAt=0;
+async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&&Date.now()-levelsLoadedAt<60000)return;levelsBusy=true;$('#levels').textContent='Scanning…';
   try{const d=await levelWatch();
     // save new breaks to the alerts feed
     let changed=false;
-    for(const item of d.justBroke){const key=item.symbol+item.state.kind+item.state.levelPrice;
+    for(const item of d.justBroke){const key=item.symbol+item.state.kind+Number(item.state.levelPrice).toPrecision(6);
       if(!alerts.some(a=>a.key===key)){alerts.unshift({key,symbol:item.symbol,kind:item.state.levelType,levelPrice:item.state.levelPrice,
         volumeMultiple:item.state.volumeMultiple,volumeConfirmed:item.state.volumeConfirmed,touches:item.state.touches,time:new Date().toLocaleString()});changed=true;}}
     if(changed)localStorage.setItem('alerts',JSON.stringify(alerts.slice(0,100)));
@@ -1085,35 +1131,36 @@ async function loadLevels(){$('#levels').textContent='Scanning…';
       <td>${r.state.levelType} ${fmt(r.state.levelPrice)} (${r.state.touches} touches)</td><td>${r.state.distanceAtr} ATR</td>
       <td>${r.state.volumeMultiple}× ${r.state.volumeConfirmed?'<span class="pos">confirmed</span>':'<span class="neg">low</span>'}</td>
       <td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
-    $('#levels').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} coins.</p>`+
+    levelsLoadedAt=Date.now();$('#levels').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} coins.</p>`+
       table('Just broke strong support / resistance',d.justBroke)+table('Retesting a broken level',d.retesting)+table('Near a strong level',d.nearLevel);
-  }catch(e){$('#levels').textContent='Error: '+e.message;}}
-$('#levels-refresh').onclick=loadLevels;
+  }catch(e){$('#levels').innerHTML='Error: '+esc(e.message)+' <button onclick="loadLevels(true)">Retry</button>';}finally{levelsBusy=false;}}
+window.loadLevels=loadLevels;$('#levels-refresh').onclick=()=>loadLevels(true);
 
 // Market Scan
-async function loadScan(){$('#scan').textContent='Scanning…';
+let scanBusy=false,scanLoadedAt=0;
+async function loadScan(force){if(scanBusy)return;if(!force&&scanLoadedAt&&Date.now()-scanLoadedAt<60000)return;scanBusy=true;$('#scan').textContent='Scanning…';
   try{const d=await marketScanCached();
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Coin</th><th>Price</th><th>24h</th><th>Bullish</th><th>RSI</th><th>Funding</th><th>Reasons</th></tr>
       ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a></td><td>${fmt(r.price)}</td>
       <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h.toFixed(2)}%</td><td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td>
       <td>${r.funding==null?'—':(r.funding*100).toFixed(4)+'%'}</td><td>${r.reasons.map(esc).join('<br>')}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
-    $('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} coins.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
-  }catch(e){$('#scan').textContent='Error: '+e.message;}}
-$('#scan-refresh').onclick=loadScan;
+    scanLoadedAt=Date.now();$('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} coins.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
+  }catch(e){$('#scan').innerHTML='Error: '+esc(e.message)+' <button onclick="loadScan(true)">Retry</button>';}finally{scanBusy=false;}}
+window.loadScan=loadScan;$('#scan-refresh').onclick=()=>loadScan(true);
 
 // All Coins
-let coins=[];
-async function loadCoins(){if(coins.length)return renderCoins();$('#coins').textContent='Loading coins…';
-  try{const d=await coinsData();coins=d.coins;$('#coins-note').textContent=`${coins.length} coins. ${d.note}`;renderCoins();}
+let coins=[];let coinsLoadedAt=0;
+async function loadCoins(){if(coins.length&&Date.now()-coinsLoadedAt<5*60*1000)return renderCoins();$('#coins').textContent='Loading coins…';
+  try{const d=await coinsData();coins=d.coins;coinsLoadedAt=Date.now();$('#coins-note').textContent=`${coins.length} coins. ${d.note}`;renderCoins();}
   catch(e){$('#coins').textContent='Error: '+e.message;}}
 function renderCoins(){const q=$('#coin-search').value.toUpperCase();
-  const matched=coins.filter(c=>c.symbol.includes(q));const rows=matched.slice(0,300);
+  const matched=coins.filter(c=>c.symbol.includes(q));const rows=matched.slice(0,100);
   $('#coins').innerHTML=`<p class="sub">Showing ${rows.length} of ${matched.length} matching coins (sorted by 24h USDT volume).</p><table><tr><th>Coin</th><th>Price</th><th>24h</th><th>USDT volume</th><th>Coin volume</th><th>Markets</th></tr>
   ${rows.map(c=>`<tr><td><a href="#" onclick="analyze('${esc(c.symbol)}');return false">${esc(c.symbol)}</a></td><td>${fmt(c.price)}</td>
   <td class="${c.change24h>=0?'pos':'neg'}">${c.change24h==null?'—':c.change24h.toFixed(2)+'%'}</td><td>${money(c.usdtVolume)}</td>
   <td>${c.coinVolume==null?'—':Number(c.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})}</td>
   <td>${c.perp?'<span class="badge">PERP</span>':''} ${c.spot?'<span class="badge">SPOT</span>':''}</td></tr>`).join('')}</table>`;}
-$('#coin-search').oninput=renderCoins;
+let coinSearchTimer=null;$('#coin-search').oninput=()=>{clearTimeout(coinSearchTimer);coinSearchTimer=setTimeout(renderCoins,120);};
 
 
 // Deep Direction — evidence-based math + separate experimental astro lean
@@ -1222,17 +1269,18 @@ function renderDeep(d){
   };
 }
 
-async function loadDeep(){
+let deepSeq=0;
+async function loadDeep(){const seq=++deepSeq;
   const q=$('#deep-symbol').value.trim()||'BTC';
   $('#deep-result').textContent='Deep analyzing '+q+' — math, fundamentals, launch chart and transits…';
-  try{const d=await deepSymbol(q);$('#deep-symbol').value=d.symbol;renderDeep(d);}
-  catch(e){$('#deep-result').textContent='Error: '+e.message;}
+  try{const d=await deepSymbol(q);if(seq!==deepSeq)return;$('#deep-symbol').value=d.symbol;renderDeep(d);}
+  catch(e){if(seq===deepSeq)$('#deep-result').innerHTML='Error: '+esc(e.message)+' <button onclick="loadDeep()">Retry</button>';}
 }
-$('#deep-form').onsubmit=e=>{e.preventDefault();loadDeep();};
+window.loadDeep=loadDeep;$('#deep-form').onsubmit=e=>{e.preventDefault();loadDeep();};
 $('#deep-symbol').addEventListener('focus',async()=>{
   if(coins.length)return;
   try{const d=await coinsData();coins=d.coins;
-    $('#coin-suggestions').innerHTML=coins.slice(0,500).map(c=>`<option value="${esc(c.symbol)}">`).join('');}catch(e){}
+    $('#coin-suggestions').innerHTML=coins.slice(0,200).map(c=>`<option value="${esc(c.symbol)}">`).join('');}catch(e){}
 });
 window.deepAnalyze=sym=>{document.querySelector('[data-tab=deep]').click();$('#deep-symbol').value=sym;loadDeep();};
 
@@ -1268,13 +1316,16 @@ function renderRevival(d){
 }
 let revivalBusy=false;
 async function loadRevival(notify){
-  if(revivalBusy)return; revivalBusy=true;
+  if(revivalBusy)return;
+  if(!notify&&lastRevivalCheck&&Date.now()-lastRevivalCheck<60000)return; // tab revisit: reuse fresh scan
+  revivalBusy=true;
   if(!notify)$('#revival').textContent='Scanning dead/quiet coins for first 15m volume/activity…';
-  try{const d=await revivalScan(); lastRevivalCheck=Date.now(); renderRevival(d); await checkNewCoinAlerts(d);}
-  catch(e){if(!notify)$('#revival').textContent='Error: '+e.message;}
-  revivalBusy=false;
+  lastRevivalCheck=Date.now();
+  try{const d=await revivalScan(); renderRevival(d); await checkNewCoinAlerts(d);}
+  catch(e){console.error('Revival check failed:',e);if(!notify)$('#revival').innerHTML='Error: '+esc(e.message)+' <button onclick="loadRevival(true)">Retry</button>';}
+  finally{revivalBusy=false;}
 }
-$('#revival-refresh').onclick=()=>loadRevival(true); // manual refresh also notifies on new coins
+window.loadRevival=loadRevival;$('#revival-refresh').onclick=()=>loadRevival(true); // manual refresh also notifies on new coins
 
 // Browser notifications. IMPORTANT Android Chrome fix: `new Notification()`
 // throws "Illegal constructor. Use ServiceWorkerRegistration.showNotification()
@@ -1355,7 +1406,7 @@ function selectNewCoinAlerts(prevSeen,lists,notified,now,maxAlerts){
       if(prev.has(r.symbol)||picked.has(r.symbol))continue;
       const score=r.earlyScore??r.revivalScore??Math.round(r.change24h||0);
       const last=(notified||{})[r.symbol];
-      if(last&&now-last.t<2*3600*1000&&score<(last.score||0)+15)continue; // 2h cooldown, score jump bypasses
+      if(last&&now-last.t<2*3600*1000&&score<(last.score||0)+15){overflow[cat].push(r.symbol);continue;} // 2h cooldown, score jump bypasses; stays unseen so it can notify later
       if(alerts.length>=(maxAlerts||3)){overflow[cat].push(r.symbol);continue;}
       picked.add(r.symbol); alerts.push({category:cat,row:r,score});
     }
@@ -1401,6 +1452,7 @@ async function checkNewCoinAlerts(d){
     // No permission yet: still record seen so enabling later does not spam
     // old coins; the confirmation test notification proves delivery.
   }
+  for(const k of Object.keys(notified))if(now-(notified[k].t||0)>7*24*3600*1000)delete notified[k];
   try{localStorage.setItem('revivalSeenV2',JSON.stringify({seen:sel.nextSeen,notified,lastCheck:now}));}catch(e){}
   if(sent)setNotifyEvent(sent+' new-coin notification(s) sent at '+new Date(now).toLocaleTimeString()+'.');
   else if(granted)setNotifyEvent('Last automatic check '+new Date(now).toLocaleTimeString()+': no new early/revival/top-10 gainer coins since the previous check.');

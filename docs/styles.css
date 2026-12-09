@@ -1,12 +1,12 @@
 *{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0 auto;max-width:1000px;padding:16px;line-height:1.45}
-.sub,footer{color:#666;font-size:.9em}nav{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.sub,footer{color:#555;font-size:.9em}nav{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
 button,input,select{padding:8px 12px;border:1px solid #bbb;border-radius:8px;background:#fff;font:inherit}
 button{cursor:pointer}nav button.active{background:#111;color:#fff}
 .bar{display:flex;height:26px;border-radius:8px;overflow:hidden;margin:10px 0;color:#fff;font-weight:600}
 .bar .bull{background:#1a9e54}.bar .bear{background:#d33;text-align:right}
 .bar div{display:flex;align-items:center;padding:0 10px;white-space:nowrap}
 table{width:100%;border-collapse:collapse;margin:10px 0}th,td{border-bottom:1px solid #e3e3e3;padding:6px;text-align:left;vertical-align:top}
-.card{border:1px solid #ddd;border-radius:10px;padding:12px;margin:10px 0}.pos{color:#1a9e54}.neg{color:#d33}
+.card{border:1px solid #ddd;border-radius:10px;padding:12px;margin:10px 0}.pos{color:#0f7a3d}.neg{color:#b91c1c}
 .chip{display:inline-block;border:1px solid #bbb;border-radius:999px;padding:2px 10px;margin:2px;cursor:pointer;background:#fff}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.grid{grid-template-columns:1fr}}
 .badge{font-size:.75em;border:1px solid #999;border-radius:4px;padding:0 4px}
@@ -16,3 +16,6 @@ table{width:100%;border-collapse:collapse;margin:10px 0}th,td{border-bottom:1px 
 input[list]{min-width:220px}@media(max-width:700px){table{display:block;overflow-x:auto;white-space:nowrap}table.revival{white-space:normal}}
 
 .calc-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;align-items:end;margin:12px 0}.calc-form label{display:flex;flex-direction:column;gap:4px;font-size:.92em}
+
+:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}

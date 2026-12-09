@@ -1,1 +1,15 @@
-{"author":"Qunbar Ayyaz","description":"Live crypto bullish/bearish probability analyzer with price-level ladder, market scan, level watch and breakout alerts. Analysis only, not financial advice.","engines":{"node":">=18"},"license":"MIT","main":"server.js","name":"crypto-probability-analyzer","scripts":{"start":"node server.js"},"version":"1.0.0"}
+{
+  "author": "Qunbar Ayyaz",
+  "description": "Live crypto bullish/bearish probability analyzer with price-level ladder, market scan, level watch and breakout alerts. Analysis only, not financial advice.",
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "main": "server.js",
+  "name": "crypto-probability-analyzer",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.js"
+  },
+  "version": "1.0.0"
+}
