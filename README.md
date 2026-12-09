@@ -27,27 +27,63 @@ and cannot alert when fully closed (no push server).
   probability ladder (up levels and down levels, each with % chance), both
   volume types (USDT volume = money traded, and coin volume = number of coins
   traded), funding rate, and a signal-by-signal breakdown.
-- **16 signals** — EMA trend, RSI, MACD, momentum, volume trend, Bollinger
-  Bands, funding rate, ADX (+DI/−DI), Stochastic, VWAP position, OBV money
-  flow, Ichimoku Tenkan/Kijun, RSI divergence, candlestick patterns,
-  support/resistance proximity, and multi-timeframe agreement across
-  15m / 1h / 4h / 1d.
+- **Signals** — EMA trend, RSI, MACD, recent momentum (last 3 candles
+  weighted most, so a pump still inside a 10-candle lookback cannot mask a
+  current fall), volume *direction* (signed volume flow: volume on up
+  candles = accumulation, volume on down candles = distribution /
+  profit-booking), Bollinger Bands, funding crowding (sign is
+  context-dependent: very negative funding while price falls reads as short
+  pressure, not an automatic squeeze), ADX (+DI/−DI), Stochastic, VWAP
+  position, OBV money flow, Ichimoku Tenkan/Kijun, RSI divergence,
+  candlestick patterns, support/resistance proximity, market regime
+  (BTC 24h move + breadth of top-50 coins), and directional
+  multi-timeframe agreement across 15m / 1h / 4h / 1d (15m/1h weighted most).
+- **Top-gainer exhaustion / reversal guardrail** — lagging trend signals stay
+  bullish long after a parabolic top (reported live on EDEN, 9 Dec 2026:
+  price fell ~0.14 → ~0.12 on rising volume while the tool read strongly
+  bullish). The guardrail now checks drawdown from the recent/24h high after
+  a large run (trigger: ≥8% below the high, ≥40–50% run/24h gain or RSI
+  overbought, and price falling now), consecutive down candles / lower highs,
+  and distribution volume (majority of recent volume on down candles). When
+  triggered it subtracts a scaled penalty (drawdown, distribution,
+  consecutive falls, below EMA7/VWAP, overbought RSI; scaled down if signals
+  already read bearish, to avoid double-counting) and applies a hard bullish
+  cap: 72% at −8% from the high, 62% at −15%, 55% at −25% (−5 more under
+  distribution, −3 more on a ≥5% last-3-candle fall, floor 45%). The UI shows
+  a red reversal-risk warning, the exact penalty/cap in a score breakdown,
+  and **short-term (15m/1h) vs trend (4h/1d) bullish % separately**, so a
+  coin can read "trend still up, short-term falling". Market Scan excludes
+  guardrail-triggered coins from Buying candidates and lists them under
+  Selling pressure with the warning as the first reason.
 - **Deep Direction — mathematical + astrological calculations** — type a
   token/coin name or symbol (e.g. `BTC`, `bitcoin`, `FIGHT`; name search and
   suggestions included) for a full direction read:
-  - *Evidence-based probability* from the 15 technical signals plus capped
-    adjustments for relative strength vs BTC, 30-day log-price trend
-    regression (slope, R², trend-line projection), volume-profile point of
-    control, and whale-size volume proxy; Fibonacci retracement/extension
+  - *Evidence-based probability* from the technical signals (including the
+    exhaustion guardrail, checked on both 4h and 15m candles) plus capped,
+    explained point adjustments — every factor shows how many points it moved
+    the probability: relative strength vs BTC (halved after a top, where past
+    strength is exhaustion), 30-day log-price trend regression (slope, R²,
+    trend-line projection), volume-profile point of control (far above it =
+    overextension), whale-size volume proxy (heavy volume while falling =
+    distribution), market-wide dynamics (BTC/breadth regime, CoinGecko total
+    market-cap 24h change, BTC dominance, trending attention), and coin
+    dynamics (ATR volatility regime, 24h liquidity, funding crowding,
+    distance from ATH, open-interest proxy vs spot volume). Unlock/event
+    schedules are unavailable from free public data tested and are stated as
+    such, never invented. Fibonacci retracement/extension
     from the 90-day swing, classic pivot points, ATR/realized volatility,
     multi-timeframe agreement, probability ladder and an invalidation level.
   - *Market/fundamentals* from free public data: CoinGecko market cap, rank,
     FDV, circulating/total/max supply and ATH (CORS-enabled, no key; symbol
     match chosen by highest market cap, unavailable values are said so, never
     invented), Gate.io open-interest proxy, both USDT and coin volume,
-    funding, performance vs BTC. Market news is provided as labelled search
-    links only — no reliable free CORS news API without a key was verified
-    (CryptoCompare returned 401), so no headlines are fabricated.
+    funding, performance vs BTC. Market news: no reliable free CORS headline
+    API without a key was verified (CryptoCompare 401 API-key-required,
+    GDELT 429 rate-limited; tested 9 Dec 2026), so no headlines or sentiment
+    scores are fabricated — CoinGecko global market-cap change and trending
+    attention are used as labelled proxies, price/volume reaction
+    (accumulation vs distribution) is the news-reaction proxy in the score,
+    and labelled search links are provided for actual headlines.
   - *Original astrological calculations, computed mathematically in code*
     (`lib/astro.js`, no API key): Sun/Moon ecliptic longitudes (low-precision
     Meeus-style formulas), moon phase/illumination, Mercury–Neptune
@@ -269,7 +305,7 @@ MIT © Qunbar Ayyaz — see [LICENSE](LICENSE).
   positions, the Node server gzips large responses (All Coins ~187KB -> ~33KB
   on the wire in testing), tab data is reused for 60s, coin search is
   debounced and renders at most 100 rows, and the service worker uses
-  stale-while-revalidate for the app shell (cache v6).
+  stale-while-revalidate for the app shell (cache v7).
 - Robustness: request race guards when switching coins quickly, busy guards
   and retry buttons on scan tabs, a failed revival check no longer retries
   every minute, API/static responses carry security headers, and only

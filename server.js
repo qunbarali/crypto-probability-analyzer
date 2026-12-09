@@ -43,16 +43,16 @@ async function cached(key,ttl,fn){
 async function perpTickers(){return cached('perp',60000,async()=>{
   const rows=await getJSON(`${GATE}/futures/usdt/tickers`);const out={};
   for(const r of rows){const sym=r.contract.replace(/_USDT$/,'');if(isDenied(sym))continue;
-    out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,usdtVolume:+r.volume_24h_quote,coinVolume:+r.volume_24h_base,funding:+r.funding_rate,perp:true};}
+    out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.volume_24h_quote,coinVolume:+r.volume_24h_base,funding:+r.funding_rate,perp:true};}
   return out;});}
 async function spotTickers(){return cached('spot',60000,async()=>{
   try{const rows=await getJSON('https://data-api.binance.vision/api/v3/ticker/24hr');const out={};
     for(const r of rows){if(!r.symbol.endsWith('USDT'))continue;const sym=r.symbol.slice(0,-4);if(isDenied(sym))continue;
-      out[sym]={symbol:sym,price:+r.lastPrice,change24h:+r.priceChangePercent,usdtVolume:+r.quoteVolume,coinVolume:+r.volume,spot:true,spotSource:'Binance'};}
+      out[sym]={symbol:sym,price:+r.lastPrice,change24h:+r.priceChangePercent,high24h:+r.highPrice||null,low24h:+r.lowPrice||null,usdtVolume:+r.quoteVolume,coinVolume:+r.volume,spot:true,spotSource:'Binance'};}
     if(Object.keys(out).length>50)return out;throw new Error('empty');
   }catch(e){const rows=await getJSON(`${GATE}/spot/tickers`);const out={};
     for(const r of rows){if(!r.currency_pair.endsWith('_USDT'))continue;const sym=r.currency_pair.slice(0,-5);if(isDenied(sym))continue;
-      out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,usdtVolume:+r.quote_volume,coinVolume:+r.base_volume,spot:true,spotSource:'Gate.io (Binance unreachable from this region)'};}
+      out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.quote_volume,coinVolume:+r.base_volume,spot:true,spotSource:'Gate.io (Binance unreachable from this region)'};}
     return out;}});}
 async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spotTickers()]);const map={};
   for(const s of Object.values(spot))map[s.symbol]={...s};
@@ -63,6 +63,18 @@ async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spo
       :{...(s||{}),...p,spot:!!(s&&s.spot),perp:true};}
   return Object.values(map).filter(c=>c.price>0).sort((a,b)=>(b.usdtVolume||0)-(a.usdtVolume||0));}
 
+function marketContext(coins){
+  if(!coins||!coins.length)return null;
+  const top=coins.slice(0,50).filter(c=>c.change24h!=null);
+  const btc=coins.find(c=>c.symbol==='BTC');
+  const breadthPct=top.length?top.filter(c=>c.change24h>0).length/top.length*100:null;
+  const sorted=top.map(c=>c.change24h).sort((a,b)=>a-b);
+  const medianChange24h=sorted.length?sorted[Math.floor(sorted.length/2)]:null;
+  const regime=(btc&&btc.change24h<=-3)||(breadthPct!=null&&breadthPct<35)?'risk-off / market falling'
+    :(btc&&btc.change24h>=3)||(breadthPct!=null&&breadthPct>65)?'risk-on / market rising':'mixed / sideways market';
+  return{btcChange24h:btc?btc.change24h:null,breadthPct,medianChange24h,regime,
+    basis:'BTC 24h move + share of top-50 coins by volume up in 24h (live ticker breadth)'};
+}
 async function candles(symbol,interval,limit=200){
   if(!/^[A-Z0-9]{1,20}$/.test(symbol))throw new Error('Invalid symbol');
   const ttl=interval==='15m'?45000:120000;
@@ -78,16 +90,27 @@ async function candles(symbol,interval,limit=200){
 }
 async function analyze(symbol,tf='4h'){
   const coins=await allCoins().catch(()=>[]);const meta=coins.find(c=>c.symbol===symbol)||null;
+  const market=marketContext(coins);
+  const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
+    high24h:meta?meta.high24h:null,market};
   const [main,...tfData]=await Promise.all([candles(symbol,tf),
     ...['15m','1h','4h','1d'].map(t=>t===tf?Promise.resolve(null):candles(symbol,t,150).catch(()=>null))]);
   const timeframes={};const mtf=[];
   ['15m','1h','4h','1d'].forEach((t,i)=>{const d=t===tf?main:tfData[i];if(!d)return;
-    try{const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});
-      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
+    try{const r=analyzeCandles(d.candles,ctx);
+      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
   // MTF agreement is scored inside analyzeCandles (it used to be appended
   // after scoring, so it never affected the bullish %).
-  const result=analyzeCandles(main.candles,{funding:meta?meta.funding:null,mtf});
-  return{symbol,timeframe:tf,source:main.source,meta,...result,timeframes,
+  const result=analyzeCandles(main.candles,{...ctx,mtf});
+  // Short-term (15m/1h) vs trend (4h/1d) split from the timeframe reads.
+  const wAvg=pairs=>{let n=0,d=0;for(const [v,w] of pairs)if(v!=null){n+=v*w;d+=w;}return d?Math.round(n/d):null;};
+  const shortBullish=wAvg([[timeframes['15m']?.bullish,0.6],[timeframes['1h']?.bullish,0.4]]);
+  const trendBullish=wAvg([[timeframes['4h']?.bullish,0.55],[timeframes['1d']?.bullish,0.45]]);
+  if(shortBullish!=null)result.shortTerm={bullish:shortBullish,bearish:100-shortBullish,
+    basis:'15m (60%) + 1h (40%) bullish % — next-move read, includes exhaustion guardrail'};
+  if(trendBullish!=null)result.trend={bullish:trendBullish,bearish:100-trendBullish,
+    basis:'4h (55%) + 1d (45%) bullish % — lagging trend read'};
+  return{symbol,timeframe:tf,source:main.source,meta,market,...result,timeframes,
     disclaimer:'Indicator-based estimate only. Analysis only, demo trading only, not financial advice.'};
 }
 async function scanPool(n=36){const coins=await allCoins();const top=coins.slice(0,n);
@@ -96,21 +119,24 @@ async function scanPool(n=36){const coins=await allCoins();const top=coins.slice
 async function mapLimit(items,limit,fn){const out=[];let i=0;await Promise.all(Array.from({length:limit},async()=>{while(i<items.length){const idx=i++;try{out[idx]=await fn(items[idx]);}catch(e){out[idx]=null;}}}));return out.filter(Boolean);}
 
 async function marketScan(){const pool=await scanPool(36);
+  const market=marketContext(await allCoins().catch(()=>[]));
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',150);
-    const r=analyzeCandles(d.candles,{funding:c.funding});
-    const reasons=r.signals.filter(s=>Math.abs(s.vote)>=0.5).slice(0,4).map(s=>s.detail);
+    const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h,market});
+    const reasons=[...(r.reversalRisk.triggered?[r.reversalRisk.message]:[]),
+      ...r.signals.filter(s=>Math.abs(s.vote)>=0.5).slice(0,4).map(s=>s.detail)];
     return{symbol:c.symbol,price:c.price,change24h:c.change24h,usdtVolume:c.usdtVolume,coinVolume:c.coinVolume,
-      funding:c.funding,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,reasons};});
-  const buying=rows.filter(r=>r.bullish>=58).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
-  const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
-  return{buying,selling,scanned:rows.length,note:'Live 4h scan of most-traded coins and biggest movers. Estimates only, not financial advice.'};}
+      funding:c.funding,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,reasons,
+      reversalRisk:r.reversalRisk,shortTerm:r.shortTerm,trend:r.trend};});
+  const buying=rows.filter(r=>r.bullish>=58&&!r.reversalRisk.triggered).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
+  const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)||r.reversalRisk.triggered).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
+  return{buying,selling,scanned:rows.length,note:'Live 4h scan of most-traded coins and biggest movers, with top-gainer exhaustion guardrail (coins falling from their high on distribution volume are excluded from Buying and shown under Selling pressure). Estimates only, not financial advice.'};}
 async function levelWatch(watchSymbols=[]){const pool=await scanPool(36);
   if(watchSymbols.length){const coins=await allCoins();
     for(const sym of watchSymbols)if(!pool.some(c=>c.symbol===sym)){const c=coins.find(x=>x.symbol===sym);if(c)pool.push(c);}}
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',200);
     const st=levelState(d.candles);if(!st||!st.states.length)return null;
-    const r=analyzeCandles(d.candles,{funding:c.funding});
-    return{symbol:c.symbol,price:st.price,change24h:c.change24h,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,funding:c.funding,
+    const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h});
+    return{symbol:c.symbol,price:st.price,reversalRisk:r.reversalRisk,change24h:c.change24h,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,funding:c.funding,
       states:st.states.map(s=>({kind:s.kind,levelPrice:s.level.price,levelType:s.level.type,touches:s.level.touches,
         distanceAtr:+s.distanceAtr.toFixed(2),volumeMultiple:+s.volMult.toFixed(2),volumeConfirmed:s.volumeConfirmed}))};});
   const groups={justBroke:[],retesting:[],nearLevel:[]};
@@ -166,6 +192,28 @@ async function openInterest(symbol){
       longUsers:contract?contract.long_users:null,shortUsers:contract?contract.short_users:null};
   }catch(e){return null;}
 }
+async function marketGlobal(symbol){
+  // CoinGecko free public API, verified CORS * with a github.io Origin
+  // (9 Dec 2026). Global = market-cap change + BTC dominance; trending =
+  // attention proxy. No news headlines: CryptoCompare needs an API key
+  // (401) and GDELT rate-limited (429) when tested, so headlines are never
+  // fabricated — labelled search links + price/volume reaction proxy instead.
+  try{return await cached('cg-global',300000,async()=>{
+    const [g,t]=await Promise.all([
+      getJSON('https://api.coingecko.com/api/v3/global').catch(()=>null),
+      getJSON('https://api.coingecko.com/api/v3/search/trending').catch(()=>null)]);
+    const data=g&&g.data?g.data:null;
+    const trending=(t&&t.coins?t.coins:[]).map(x=>String(x.item?.symbol||'').toUpperCase()).filter(Boolean);
+    if(!data&&!trending.length)return null;
+    return{source:'CoinGecko global + trending (free public API)',
+      marketCapChange24hPct:data?data.market_cap_change_percentage_24h_usd:null,
+      btcDominancePct:data&&data.market_cap_percentage?data.market_cap_percentage.btc:null,
+      ethDominancePct:data&&data.market_cap_percentage?data.market_cap_percentage.eth:null,
+      totalMarketCapUsd:data&&data.total_market_cap?data.total_market_cap.usd:null,
+      trendingSymbols:trending.slice(0,15),
+      isTrending:symbol?trending.includes(symbol):false};
+  });}catch(e){return null;}
+}
 async function resolveSymbol(raw){
   const q=String(raw||'BTC').trim().toUpperCase().replace(/\s+/g,' ').replace(/USDT$/,'').trim().replace(/[^A-Z0-9 ]/g,'').trim();
   if(!q||q.length>30){const e=new Error('Enter a valid coin symbol or name, e.g. BTC or bitcoin.');e.status=400;throw e;}
@@ -185,19 +233,24 @@ async function resolveSymbol(raw){
 async function deep(rawSymbol){
   const {symbol,coins,resolvedFrom}=await resolveSymbol(rawSymbol);
   const meta=coins.find(c=>c.symbol===symbol)||null;
-  const [main,daily,hourly,btcDaily,fund,oi]=await Promise.all([
+  const [main,daily,hourly,candles15m,btcDaily,fund,oi,global]=await Promise.all([
     candles(symbol,'4h',200),
     candles(symbol,'1d',1000).catch(()=>candles(symbol,'1d',200)),
     candles(symbol,'1h',100).catch(()=>null),
+    candles(symbol,'15m',150).catch(()=>null),
     symbol==='BTC'?null:candles('BTC','1d',200).catch(()=>null),
-    fundamentals(symbol),openInterest(symbol)]);
+    fundamentals(symbol),openInterest(symbol),marketGlobal(symbol)]);
+  const market=marketContext(coins);
+  const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
+    high24h:meta?meta.high24h:null,market};
   const timeframes={};
   await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{
-    const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:await candles(symbol,t,150);
-    const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});
-    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};}catch(e){}}));
+    const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:t==='15m'&&candles15m?candles15m:await candles(symbol,t,150);
+    const r=analyzeCandles(d.candles,ctx);
+    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk};}catch(e){}}));
   const result=deepAnalysis({symbol,meta,candles4h:main.candles,daily:daily.candles,
-    hourly:hourly?hourly.candles:null,btcDaily:btcDaily?btcDaily.candles:daily.candles,
+    hourly:hourly?hourly.candles:null,candles15m:candles15m?candles15m.candles:null,
+    btcDaily:btcDaily?btcDaily.candles:daily.candles,market,marketGlobal:global,
     timeframes,fundamentals:fund,openInterest:oi,now:new Date()});
   return{...result,source:main.source,resolvedFrom:resolvedFrom||null};
 }

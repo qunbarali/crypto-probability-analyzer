@@ -19,3 +19,4 @@ input[list]{min-width:220px}@media(max-width:700px){table{display:block;overflow
 
 :focus-visible{outline:3px solid #2563eb;outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.warn{border:2px solid #b91c1c;background:#fef2f2;color:#7f1d1d;border-radius:10px;padding:12px;margin:12px 0}

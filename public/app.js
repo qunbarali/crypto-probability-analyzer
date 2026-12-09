@@ -35,6 +35,9 @@ async function analyze(sym){const seq=++analyzeSeq;
     $('#result').innerHTML=`
     <h2>${esc(d.symbol)}/USDT — ${fmt(d.price)} <span class="badge">${esc(d.source)}</span></h2>
     <div class="bar"><div class="bull" style="width:${d.bullish}%">Bullish ${d.bullish}%</div><div class="bear" style="width:${d.bearish}%">Bearish ${d.bearish}%</div></div>
+    ${d.reversalRisk&&d.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(d.reversalRisk.message)}</div>`:''}
+    ${d.shortTerm&&d.trend?`<p><b>Short-term (15m/1h): Bullish ${d.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${d.trend.bullish}%</b><br><span class="sub">${esc(d.shortTerm.basis)} · ${esc(d.trend.basis)}</span></p>`:''}
+    ${d.scoreBreakdown?`<p class="sub">Why this %: signal score before guardrail ${d.scoreBreakdown.bullishBeforeGuardrail}%${d.scoreBreakdown.guardrailPenaltyPoints?`, exhaustion penalty −${d.scoreBreakdown.guardrailPenaltyPoints} points, bullish cap ${d.scoreBreakdown.bullishCapApplied}%`:''} → final ${d.scoreBreakdown.finalBullish}%. ${esc(d.scoreBreakdown.explanation)}</p>`:''}
     <p>24h change: <b class="${m.change24h>=0?'pos':'neg'}">${m.change24h==null?'—':m.change24h.toFixed(2)+'%'}</b> ·
     USDT volume (money): <b>${money(m.usdtVolume)}</b> · Coin volume: <b>${m.coinVolume==null?'—':Number(m.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${esc(d.symbol)}</b> ·
     Funding: <b>${d.funding==null?'—':(d.funding*100).toFixed(4)+'%'}</b></p>
@@ -129,6 +132,8 @@ function renderDeep(d){
   <h2>${esc(d.symbol)}/USDT — ${fmt(d.price)} <span class="badge">${esc(d.source||'live data')}</span></h2>
   <h3>Direction verdict: ${esc(d.verdict)}</h3>
   ${bar('Evidence-based probability (technical + volume + funding + market context)',e.bullishPct)}
+  ${e.reversalRisk&&e.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(e.reversalRisk.message)}</div>`:''}
+  ${e.shortTerm&&e.trend?`<p><b>Short-term (15m/1h): Bullish ${e.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${e.trend.bullish}%</b><br><span class="sub">${esc(e.shortTerm.basis)} · ${esc(e.trend.basis)}</span></p>`:''}
   ${bar('Combined view — 90% evidence + 10% astrological lean (experimental)',d.combined.bullishPct)}
   <p class="sub">${esc(d.combined.formula)}</p>
   <p>Invalidation level: <b>${fmt(d.invalidationLevel)}</b> — ${esc(d.invalidationNote)}</p>
@@ -160,6 +165,9 @@ function renderDeep(d){
   <h3>Market, volume, whales, fundamentals</h3>
   <p>Performance: 1d ${mk.performance.change1dPct}% · 7d ${mk.performance.change7dPct}% · 30d ${mk.performance.change30dPct}% · 90d ${mk.performance.change90dPct}%</p>
   ${mk.relativeStrength?`<p>Relative strength vs BTC: 7d ${mk.relativeStrength.vsBtc7dPct}% · 30d ${mk.relativeStrength.vsBtc30dPct}% · ${esc(mk.relativeStrength.regime)}</p>`:''}
+  ${mk.regime?`<p>Market dynamics: BTC 24h ${mk.regime.btcChange24h==null?'—':mk.regime.btcChange24h.toFixed(2)+'%'} · Breadth ${mk.regime.breadthPct==null?'—':mk.regime.breadthPct.toFixed(0)+'% of top-50 coins up'} · ${esc(mk.regime.regime)} <span class="sub">(${esc(mk.regime.basis)})</span></p>`:''}
+  ${mk.global?`<p>Global market (CoinGecko): total market cap 24h ${mk.global.marketCapChange24hPct==null?'—':Number(mk.global.marketCapChange24hPct).toFixed(2)+'%'} · BTC dominance ${mk.global.btcDominancePct==null?'—':Number(mk.global.btcDominancePct).toFixed(1)+'%'} · This coin trending: <b>${mk.global.isTrending?'yes':'no'}</b> <span class="sub">(attention proxy, not news sentiment)</span></p>`:''}
+  ${mk.unlockEventRisk?`<p class="sub">Unlock/event risk: ${esc(mk.unlockEventRisk)}</p>`:''}
   <p>24h USDT volume: <b>${money(mk.meta?mk.meta.usdtVolume:null)}</b> · Coin volume: <b>${mk.meta&&mk.meta.coinVolume!=null?Number(mk.meta.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} ${esc(d.symbol)}</b> · Funding: <b>${mk.meta&&mk.meta.funding!=null?(mk.meta.funding*100).toFixed(4)+'%':'—'}</b></p>
   ${mk.whaleProxy?`<p>Whale-size volume proxy: largest hourly candle ${money(mk.whaleProxy.largestHourlyUsdt)} (${mk.whaleProxy.largestVsMedian}× median hour), latest hour ${mk.whaleProxy.latestHourVsMedian}× median. <span class="sub">${esc(mk.whaleProxy.note)}</span></p>`:''}
   <p>Open interest: ${mk.openInterest?`<b>${mk.openInterest.coinAmount!=null?Number(mk.openInterest.coinAmount).toLocaleString()+' '+esc(d.symbol):'—'}</b> (~${money(mk.openInterest.usdtApprox)})`:'unavailable'} <span class="sub">${esc(mk.openInterestNote)}</span></p>

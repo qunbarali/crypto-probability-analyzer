@@ -25,6 +25,71 @@ const I={avg,emaSeries,last,rsi,atr,macd,bollinger,stochastic,adx,vwap,obv,ichim
 
 // ---- Analysis (ported from lib/analysis.js) ----
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+function exhaustionGuardrail(candles,price,opts,ctx){
+  // Top-gainer exhaustion / distribution guardrail.
+  // Lagging trend signals (EMA/ADX/Ichimoku on 4h/1d) stay bullish long after
+  // a parabolic top. This checks the *current* tape: how far price has fallen
+  // from its recent high after a large run, whether the last candles are
+  // falling, and whether volume is arriving on down moves (distribution /
+  // profit-booking) rather than up moves (accumulation).
+  const win=candles.slice(-60);
+  let hi=-Infinity,hiIdx=0;
+  win.forEach((c,i)=>{if(c.h>hi){hi=c.h;hiIdx=i;}});
+  // A caller-supplied 24h high (ticker) is more precise for the last day.
+  const recentHigh=Math.max(hi,opts.high24h||0);
+  const lowBeforeHigh=Math.min(...win.slice(0,hiIdx+1).map(c=>c.l));
+  const runUpPct=lowBeforeHigh>0?(recentHigh/lowBeforeHigh-1)*100:0;
+  const drawdownPct=recentHigh>0?(price/recentHigh-1)*100:0;
+  const closes=candles.map(c=>c.c);
+  const ret=n=>closes.length>n?(price/closes[closes.length-1-n]-1)*100:0;
+  const ret1=ret(1),ret3=ret(3),ret5=ret(5);
+  let consecDown=0;
+  for(let i=closes.length-1;i>0;i--){if(closes[i]<closes[i-1])consecDown++;else break;}
+  let lowerHighs=0;
+  for(let i=Math.max(1,candles.length-5);i<candles.length;i++)
+    if(candles[i].h<candles[i-1].h)lowerHighs++;
+  const qv=candles.map(c=>c.quoteVolume||c.volume*c.c);
+  const last5=candles.slice(-5),qv5=qv.slice(-5);
+  const total5=qv5.reduce((a,b)=>a+b,0)||1;
+  let downVol=0,signedFlow=0;
+  last5.forEach((c,i)=>{const dir=c.c>c.o?1:c.c<c.o?-1:0;
+    signedFlow+=dir*qv5[i];if(dir<0)downVol+=qv5[i];});
+  const downVolumeSharePct=downVol/total5*100;
+  const signedFlowPct=signedFlow/total5*100;
+  const volAccel=(I.avg(qv.slice(-3))||0)/((I.avg(qv.slice(-13,-3))||1));
+  const change24h=opts.change24h??null;
+  const overextended=(change24h!=null&&change24h>=50)||runUpPct>=80||
+    (ctx.rsi>=75&&runUpPct>=40);
+  const fallingNow=ret1<0||ret3<0||lowerHighs>=2||downVolumeSharePct>=55;
+  const distribution=downVolumeSharePct>=55&&signedFlowPct<0&&(ret3<0||ret1<0);
+  const triggered=drawdownPct<=-8&&fallingNow&&
+    (overextended||(change24h!=null&&change24h>=40)||runUpPct>=50);
+  let penaltyPoints=0,cap=95;
+  if(triggered){
+    penaltyPoints+=clamp((Math.abs(drawdownPct)-5)*1.1,0,24);
+    if(distribution)penaltyPoints+=clamp((downVolumeSharePct-50)/5,0,8)+(volAccel>1.2?2:0);
+    penaltyPoints+=Math.min(5,consecDown*1.5+lowerHighs);
+    if(price<ctx.ema7&&ret3<0)penaltyPoints+=3;
+    if(price<ctx.vwap)penaltyPoints+=2;
+    if(ctx.rsi>=75)penaltyPoints+=3;
+    cap=drawdownPct<=-25?55:drawdownPct<=-15?62:72;
+    if(distribution)cap-=5;
+    if(ret3<=-5)cap-=3;
+    cap=Math.max(cap,45);
+  }
+  const level=!triggered?'none':drawdownPct<=-20||distribution?'high':'medium';
+  return{triggered,level,recentHigh,drawdownFromRecentHighPct:+drawdownPct.toFixed(2),
+    runUpPct:+runUpPct.toFixed(2),change24hPct:change24h,
+    ret1Pct:+ret1.toFixed(2),ret3Pct:+ret3.toFixed(2),ret5Pct:+ret5.toFixed(2),
+    consecutiveDownCandles:consecDown,lowerHighs,
+    downVolumeSharePct:+downVolumeSharePct.toFixed(1),
+    signedVolumeFlowPct:+signedFlowPct.toFixed(1),
+    volumeAcceleration:+volAccel.toFixed(2),distribution,overextended,
+    penaltyPoints:+penaltyPoints.toFixed(1),bullishCap:cap,
+    message:triggered
+      ?`Top-gainer reversal risk: price ${drawdownPct.toFixed(1)}% from recent high ${recentHigh.toPrecision(5)} after a ${runUpPct.toFixed(0)}% run${change24h!=null?` (${change24h>=0?'+':''}${change24h.toFixed(1)}% in 24h)`:''}, last-3-candle move ${ret3>=0?'+':''}${ret3.toFixed(1)}%, ${downVolumeSharePct.toFixed(0)}% of recent volume on down candles${distribution?' — volume rising on down moves = profit-booking / distribution':''}. Bullish % penalized and capped at ${cap}% (exact points in score breakdown).`
+      :null};
+}
 function analyzeCandles(candles,opts={}){
   candles=(candles||[]).filter(c=>c&&isFinite(c.c)&&c.c>0&&isFinite(c.h)&&isFinite(c.l));
   if(candles.length<30)throw new Error('Not enough candle history for this coin/timeframe ('+candles.length+' candles).');
@@ -36,22 +101,40 @@ function analyzeCandles(candles,opts={}){
   const volNow=I.avg(vols.slice(-5)),volPrev=I.avg(vols.slice(-25,-5))||volNow;
   const volTrend=volPrev?(volNow/volPrev-1)*100:0;
   const mom=closes.length>10?(price/closes[closes.length-11]-1)*100:0;
+  const ret3=closes.length>3?(price/closes[closes.length-4]-1)*100:0;
   const levels=I.strongLevels(candles);
   const sup=[...levels].filter(l=>l.price<price).pop(),res=levels.find(l=>l.price>price);
   const funding=opts.funding??null;
+  const rev=exhaustionGuardrail(candles,price,opts,{rsi:r,ema7,vwap:vw});
   const S=[];const add=(name,vote,weight,detail)=>S.push({name,vote:clamp(vote,-1,1),weight,detail});
-  add('EMA trend',(price>ema7?0.4:price<ema7?-0.4:0)+(ema7>ema25?0.3:-0.3)+(price>ema99?0.3:-0.3),3,`Price vs EMA7/25/99: ${ema7.toPrecision(5)} / ${ema25.toPrecision(5)} / ${ema99.toPrecision(5)}`);
+  const near=(x,y,tol=0.001)=>Math.abs(x-y)<=Math.abs(y)*tol;
+  add('EMA trend',(near(price,ema7)?0:price>ema7?0.4:-0.4)+(near(ema7,ema25)?0:ema7>ema25?0.3:-0.3)+(near(price,ema99)?0:price>ema99?0.3:-0.3),3,`Price vs EMA7/25/99: ${ema7.toPrecision(5)} / ${ema25.toPrecision(5)} / ${ema99.toPrecision(5)}`);
   add('RSI',r>70?-0.6:r>55?0.5:r<30?0.6:r<45?-0.5:0.1,2,`RSI ${r.toFixed(1)}${r>70?' (overbought)':r<30?' (oversold)':''}`);
-  add('MACD',m.hist>0?0.7:-0.7,2,`MACD histogram ${m.hist>0?'positive':'negative'}`);
-  add('Momentum',clamp(mom/10,-1,1),1.5,`10-candle momentum ${mom.toFixed(2)}%`);
-  add('Volume trend',clamp(volTrend/100,-1,1)*(mom>=0?1:-1),1.5,`Recent volume ${volTrend>=0?'+':''}${volTrend.toFixed(0)}% vs earlier average`);
+  add('MACD',Math.abs(m.hist)<=price*0.0001?0:m.hist>0?0.7:-0.7,2,`MACD histogram ${Math.abs(m.hist)<=price*0.0001?'flat':m.hist>0?'positive':'negative'}`);
+  // Recent momentum outweighs 10-candle momentum: after a spike the 10-candle
+  // lookback still includes the pump and reads bullish while price falls.
+  add('Momentum',clamp(ret3/6,-1,1)*0.65+clamp(mom/15,-1,1)*0.35,2,
+    `Last-3-candle momentum ${ret3.toFixed(2)}% (weighted most), 10-candle ${mom.toFixed(2)}%`);
+  // Volume direction, not volume alone: rising volume on down candles is
+  // distribution/profit-booking (bearish); on up candles, accumulation.
+  add('Volume direction (accumulation/distribution)',
+    clamp(rev.signedVolumeFlowPct/60,-1,1)*0.8+clamp(volTrend/100,-1,1)*(ret3>=0?0.2:-0.2),2,
+    `Signed volume flow ${rev.signedVolumeFlowPct>=0?'+':''}${rev.signedVolumeFlowPct}% of last-5-candle volume, ${rev.downVolumeSharePct}% on down candles, volume ${volTrend>=0?'+':''}${volTrend.toFixed(0)}% vs earlier average${rev.distribution?' — distribution: volume on down moves':rev.signedVolumeFlowPct>20?' — accumulation: volume on up moves':''}`);
   add('Bollinger Bands',bb.pctB>1?-0.6:bb.pctB<0?0.6:clamp((bb.pctB-0.5)*1.2,-0.6,0.6),1,`%B ${bb.pctB.toFixed(2)}`);
-  if(funding!==null)add('Funding rate',funding>0.001?-0.8:funding>0.0003?-0.4:funding<-0.0003?0.5:0.1,1.5,`Funding ${(funding*100).toFixed(4)}%${funding>0.0003?' — longs crowded, paying shorts':''}`);
-  add('ADX trend strength',(ad.plusDI>ad.minusDI?1:-1)*clamp(ad.adx/40,0.1,1),2,`ADX ${ad.adx.toFixed(1)}, +DI ${ad.plusDI.toFixed(1)} / -DI ${ad.minusDI.toFixed(1)}`);
-  add('Stochastic',st.k>80?-0.6:st.k<20?0.6:st.k>st.d?0.4:-0.4,1,`Stochastic %K ${st.k.toFixed(1)}, %D ${st.d.toFixed(1)}`);
-  add('VWAP position',price>vw?0.6:-0.6,1.5,`Price ${(((price-vw)/vw)*100).toFixed(2)}% vs VWAP`);
-  add('OBV money flow',ob.value>ob.ema?0.6:-0.6,1.5,ob.value>ob.ema?'OBV above its average — buying pressure':'OBV below its average — selling pressure');
-  add('Ichimoku',ich.tenkan>ich.kijun?0.6:-0.6,1.5,`Tenkan ${ich.tenkan>ich.kijun?'above':'below'} Kijun`);
+  if(funding!==null){
+    // Funding sign is context-dependent. Very negative funding while price
+    // falls = shorts pressing / longs exiting (bearish now), not an automatic
+    // squeeze signal; the squeeze read needs price rising or holding.
+    const fv=funding>0.001?-0.9:funding>0.0003?-0.5
+      :funding<-0.0005?(ret3<0?-0.4:0.5)
+      :funding<-0.0003?0.4:0.1;
+    add('Funding rate',fv,1.5,`Funding ${(funding*100).toFixed(4)}%${funding>0.0003?' — longs crowded, paying shorts':funding<-0.0005?(ret3<0?' — shorts crowded but price falling: short pressure / long exits dominate for now':' — shorts crowded, squeeze fuel if price holds/rises'):''}`);}
+  add('ADX trend strength',(ad.plusDI>ad.minusDI?1:-1)*clamp(ad.adx/40,0.1,1),2,`ADX ${ad.adx.toFixed(1)}, +DI ${ad.plusDI.toFixed(1)} / -DI ${ad.minusDI.toFixed(1)} (lagging trend measure)`);
+  add('Stochastic',st.k>80?-0.6:st.k<20?0.6:Math.abs(st.k-st.d)<1?0:st.k>st.d?0.4:-0.4,1,`Stochastic %K ${st.k.toFixed(1)}, %D ${st.d.toFixed(1)}`);
+  add('VWAP position',near(price,vw)?0:price>vw?0.6:-0.6,1.5,`Price ${(((price-vw)/vw)*100).toFixed(2)}% vs VWAP`);
+  add('OBV money flow',(ob.value===ob.ema?0:ob.value>ob.ema?0.35:-0.35)+clamp(rev.signedVolumeFlowPct/80,-0.45,0.45),1.5,
+    `${ob.value===ob.ema?'OBV flat vs its average':ob.value>ob.ema?'OBV above its average':'OBV below its average'}; recent signed flow ${rev.signedVolumeFlowPct>=0?'+':''}${rev.signedVolumeFlowPct}%`);
+  add('Ichimoku',near(ich.tenkan,ich.kijun)?0:ich.tenkan>ich.kijun?0.6:-0.6,1.5,`Tenkan ${near(ich.tenkan,ich.kijun)?'equal to':ich.tenkan>ich.kijun?'above':'below'} Kijun`);
   add('RSI divergence',div==='bullish'?0.8:div==='bearish'?-0.8:0,1.5,div==='none'?'No RSI divergence':`${div} RSI divergence`);
   const patVote=/bullish|hammer/.test(pat)?0.7:/bearish|shooting/.test(pat)?-0.7:0;
   add('Candlestick pattern',patVote,1,`Latest pattern: ${pat}`);
@@ -60,20 +143,62 @@ function analyzeCandles(candles,opts={}){
   else if(sup){srDetail=`Nearest strong support ${sup.price.toPrecision(5)} (${sup.touches} touches)`;srVote=0.2;}
   else if(res){srDetail=`Nearest strong resistance ${res.price.toPrecision(5)} (${res.touches} touches)`;srVote=-0.2;}
   add('Support/resistance proximity',srVote,1.5,srDetail);
-  if(opts.mtf&&opts.mtf.length){const prelim=S.reduce((s,x)=>s+x.vote*x.weight,0)/S.reduce((s,x)=>s+x.weight,0);
-    const agree=opts.mtf.filter(v=>(v.bullish>=50)===(prelim>=0)).length;
-    add('Multi-timeframe agreement',(agree/opts.mtf.length-0.5)*2*(prelim>=0?1:-1),2,
-      opts.mtf.map(v=>v.tf+' '+v.bullish+'% bullish').join(' · '));}
+  if(opts.market&&(opts.market.btcChange24h!=null||opts.market.breadthPct!=null)){
+    const mk=opts.market;
+    const vote=clamp((mk.btcChange24h||0)/6,-1,1)*0.6+
+      (mk.breadthPct!=null?clamp((mk.breadthPct-50)/40,-1,1)*0.4:0);
+    add('Market regime (BTC + breadth)',vote,1.5,
+      `BTC 24h ${mk.btcChange24h==null?'—':(mk.btcChange24h>=0?'+':'')+mk.btcChange24h.toFixed(2)+'%'}, ${mk.breadthPct==null?'—':mk.breadthPct.toFixed(0)+'% of top-50 coins up in 24h'}${mk.medianChange24h!=null?`, median top-50 move ${mk.medianChange24h>=0?'+':''}${mk.medianChange24h.toFixed(2)}%`:''} — ${mk.regime||'market context'}`);}
+  if(rev.triggered)
+    add('Reversal / exhaustion guardrail',-1,3,rev.message);
+  else if(rev.drawdownFromRecentHighPct<=-8)
+    add('Reversal / exhaustion guardrail',-0.3,1.5,
+      `Price ${rev.drawdownFromRecentHighPct.toFixed(1)}% below recent high ${rev.recentHigh.toPrecision(5)}, but no confirmed distribution yet (last-3 ${rev.ret3Pct>=0?'+':''}${rev.ret3Pct}%, down-candle volume ${rev.downVolumeSharePct}%).`);
+  if(opts.mtf&&opts.mtf.length){
+    // Directional, short timeframes weighted most for the next-move read —
+    // agreement-counting used to amplify a lagging trend.
+    const w={ '15m':3,'1h':2.5,'4h':1.5,'1d':1};
+    let num=0,den=0;
+    for(const v of opts.mtf){const weight=w[v.tf]||1;num+=((v.bullish-50)/50)*weight;den+=weight;}
+    add('Multi-timeframe agreement',den?num/den:0,2,
+      opts.mtf.map(v=>v.tf+' '+v.bullish+'% bullish').join(' · ')+' (15m/1h weighted most)');}
   const wsum=S.reduce((s,x)=>s+x.weight,0),score=S.reduce((s,x)=>s+x.vote*x.weight,0)/wsum;
-  const bullish=Math.round(clamp(50+score*45,5,95));
+  const bullishBeforeGuardrail=Math.round(clamp(50+score*45,5,95));
+  // Guardrail penalty + hard cap on top of signal scoring.
+  let bullish=bullishBeforeGuardrail;
+  // Avoid double-counting: if signals already read bearish, the guardrail
+  // penalty is scaled down (the cap still applies in full).
+  const effectivePenalty=rev.triggered
+    ?+(rev.penaltyPoints*clamp((bullishBeforeGuardrail-35)/40,0.3,1)).toFixed(1):0;
+  if(rev.triggered)bullish=Math.min(bullish-effectivePenalty,rev.bullishCap);
+  bullish=Math.round(clamp(bullish,5,95));
+  const finalScore=(bullish-50)/45;
+  // Short-term vs trend split so a falling top-gainer does not read as one
+  // blended bullish number.
+  const shortBullish=Math.round(clamp(50
+    +clamp(rev.ret3Pct/8,-1,1)*15+clamp(rev.ret1Pct/5,-1,1)*5
+    +clamp(rev.signedVolumeFlowPct/80,-1,1)*8
+    +(near(price,ema7)?0:price>ema7?5:-5)+(rev.triggered?-8:0),5,95));
+  const trendBullish=Math.round(clamp(50
+    +((ema7>ema25?8:-8)+(price>ema99?8:-8))
+    +clamp(mom/20,-1,1)*12+(ad.plusDI>ad.minusDI?8:-8)
+    +(m.hist>0?6:-6),5,95));
   // Probability ladder: strong levels first, filled with ATR steps; chance decays with distance, tilted by score
   function ladder(dir){const out=[];const lv=levels.filter(l=>(dir>0?l.price>price:l.price<price)&&Math.abs(l.price-price)<=6*a).sort((x,y)=>dir>0?x.price-y.price:y.price-x.price);
     for(const l of lv.slice(0,4))out.push({price:l.price,touches:l.touches});
     let step=1;while(out.length<4&&step<40){const p=price+dir*a*step*1.5;if(p>0&&!out.some(o=>Math.abs(o.price-p)<0.4*a))out.push({price:p,touches:0});step++;}
     out.sort((x,y)=>dir>0?x.price-y.price:y.price-x.price);
-    return out.slice(0,4).map(o=>{const dist=Math.abs(o.price-price)/a;const base=88*Math.exp(-0.45*dist);const tilt=1+dir*score*0.35;return{price:o.price,touches:o.touches,chance:Math.round(clamp(base*tilt,3,95))};});}
-  return{price,bullish,bearish:100-bullish,score,atr:a,rsi:r,adx:ad.adx,stochK:st.k,vwapDistPct:((price-vw)/vw)*100,
+    return out.slice(0,4).map(o=>{const dist=Math.abs(o.price-price)/a;const base=88*Math.exp(-0.45*dist);const tilt=1+dir*finalScore*0.35;return{price:o.price,touches:o.touches,chance:Math.round(clamp(base*tilt,3,95))};});}
+  return{price,bullish,bearish:100-bullish,score:finalScore,atr:a,rsi:r,adx:ad.adx,stochK:st.k,vwapDistPct:((price-vw)/vw)*100,
     ema7,ema25,ema99,funding,volTrendPct:volTrend,signals:S,levels,
+    reversalRisk:rev,
+    scoreBreakdown:{bullishBeforeGuardrail,guardrailPenaltyPoints:effectivePenalty,
+      bullishCapApplied:rev.triggered?rev.bullishCap:null,finalBullish:bullish,
+      explanation:rev.triggered?rev.message:'No exhaustion guardrail triggered; bullish % is the weighted signal score.'},
+    shortTerm:{bullish:shortBullish,bearish:100-shortBullish,
+      basis:'Last 1/3 candles, signed volume flow, price vs EMA7 and exhaustion guardrail on this timeframe'},
+    trend:{bullish:trendBullish,bearish:100-trendBullish,
+      basis:'EMA25/99 structure, 10-candle momentum, ADX direction and MACD (lagging)'},
     nearestSupport:sup||null,nearestResistance:res||null,ladderUp:ladder(1),ladderDown:ladder(-1)};
 }
 // Level Watch state for one coin on closed 4h candles
@@ -139,16 +264,16 @@ async function cached(key,ttl,fn){
 async function perpTickers(){return cached('perp',60000,async()=>{
   const rows=await getJSON(`${GATE}/futures/usdt/tickers`);const out={};
   for(const r of rows){const sym=r.contract.replace(/_USDT$/,'');if(isDenied(sym))continue;
-    out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,usdtVolume:+r.volume_24h_quote,coinVolume:+r.volume_24h_base,funding:+r.funding_rate,perp:true};}
+    out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.volume_24h_quote,coinVolume:+r.volume_24h_base,funding:+r.funding_rate,perp:true};}
   return out;});}
 async function spotTickers(){return cached('spot',60000,async()=>{
   try{const rows=await getJSON('https://data-api.binance.vision/api/v3/ticker/24hr');const out={};
     for(const r of rows){if(!r.symbol.endsWith('USDT'))continue;const sym=r.symbol.slice(0,-4);if(isDenied(sym))continue;
-      out[sym]={symbol:sym,price:+r.lastPrice,change24h:+r.priceChangePercent,usdtVolume:+r.quoteVolume,coinVolume:+r.volume,spot:true,spotSource:'Binance'};}
+      out[sym]={symbol:sym,price:+r.lastPrice,change24h:+r.priceChangePercent,high24h:+r.highPrice||null,low24h:+r.lowPrice||null,usdtVolume:+r.quoteVolume,coinVolume:+r.volume,spot:true,spotSource:'Binance'};}
     if(Object.keys(out).length>50)return out;throw new Error('empty');
   }catch(e){const rows=await getJSON(`${GATE}/spot/tickers`);const out={};
     for(const r of rows){if(!r.currency_pair.endsWith('_USDT'))continue;const sym=r.currency_pair.slice(0,-5);if(isDenied(sym))continue;
-      out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,usdtVolume:+r.quote_volume,coinVolume:+r.base_volume,spot:true,spotSource:'Gate.io (Binance unreachable from this region)'};}
+      out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.quote_volume,coinVolume:+r.base_volume,spot:true,spotSource:'Gate.io (Binance unreachable from this region)'};}
     return out;}});}
 async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spotTickers()]);const map={};
   for(const s of Object.values(spot))map[s.symbol]={...s};
@@ -159,6 +284,18 @@ async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spo
       :{...(s||{}),...p,spot:!!(s&&s.spot),perp:true};}
   return Object.values(map).filter(c=>c.price>0).sort((a,b)=>(b.usdtVolume||0)-(a.usdtVolume||0));}
 async function coinsData(){return{coins:await allCoins(),note:'Binance spot USDT pairs via Binance public data API (Gate.io spot fallback where Binance is unreachable) plus USDT perpetuals mirrored via Gate.io, fetched live in your browser. Stock/index/commodity contracts filtered by denylist — a few can still slip through.'};}
+function marketContext(coins){
+  if(!coins||!coins.length)return null;
+  const top=coins.slice(0,50).filter(c=>c.change24h!=null);
+  const btc=coins.find(c=>c.symbol==='BTC');
+  const breadthPct=top.length?top.filter(c=>c.change24h>0).length/top.length*100:null;
+  const sorted=top.map(c=>c.change24h).sort((a,b)=>a-b);
+  const medianChange24h=sorted.length?sorted[Math.floor(sorted.length/2)]:null;
+  const regime=(btc&&btc.change24h<=-3)||(breadthPct!=null&&breadthPct<35)?'risk-off / market falling'
+    :(btc&&btc.change24h>=3)||(breadthPct!=null&&breadthPct>65)?'risk-on / market rising':'mixed / sideways market';
+  return{btcChange24h:btc?btc.change24h:null,breadthPct,medianChange24h,regime,
+    basis:'BTC 24h move + share of top-50 coins by volume up in 24h (live ticker breadth)'};
+}
 async function candles(symbol,interval,limit=200){
   if(!/^[A-Z0-9]{1,20}$/.test(symbol))throw new Error('Invalid symbol');
   const ttl=interval==='15m'?45000:120000;
@@ -174,14 +311,24 @@ async function candles(symbol,interval,limit=200){
 async function analyzeSymbol(symbol,tf='4h'){
   const resolved=await resolveSymbol(symbol);symbol=resolved.symbol;
   const coins=resolved.coins;const meta=coins.find(c=>c.symbol===symbol)||null;
+  const market=marketContext(coins);
+  const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
+    high24h:meta?meta.high24h:null,market};
   const [main,...tfData]=await Promise.all([candles(symbol,tf),
     ...['15m','1h','4h','1d'].map(t=>t===tf?Promise.resolve(null):candles(symbol,t,150).catch(()=>null))]);
   const timeframes={};const mtf=[];
   ['15m','1h','4h','1d'].forEach((t,i)=>{const d=t===tf?main:tfData[i];if(!d)return;
-    try{const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});
-      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
-  const result=analyzeCandles(main.candles,{funding:meta?meta.funding:null,mtf});
-  return{symbol,timeframe:tf,source:main.source,meta,...result,timeframes,
+    try{const r=analyzeCandles(d.candles,ctx);
+      timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
+  const result=analyzeCandles(main.candles,{...ctx,mtf});
+  const wAvg=pairs=>{let n=0,d=0;for(const [v,w] of pairs)if(v!=null){n+=v*w;d+=w;}return d?Math.round(n/d):null;};
+  const shortBullish=wAvg([[timeframes['15m']?.bullish,0.6],[timeframes['1h']?.bullish,0.4]]);
+  const trendBullish=wAvg([[timeframes['4h']?.bullish,0.55],[timeframes['1d']?.bullish,0.45]]);
+  if(shortBullish!=null)result.shortTerm={bullish:shortBullish,bearish:100-shortBullish,
+    basis:'15m (60%) + 1h (40%) bullish % — next-move read, includes exhaustion guardrail'};
+  if(trendBullish!=null)result.trend={bullish:trendBullish,bearish:100-trendBullish,
+    basis:'4h (55%) + 1d (45%) bullish % — lagging trend read'};
+  return{symbol,timeframe:tf,source:main.source,meta,market,...result,timeframes,
     disclaimer:'Indicator-based estimate only. Analysis only, demo trading only, not financial advice.'};
 }
 async function scanPool(n=36){const coins=await allCoins();const top=coins.slice(0,n);
@@ -189,14 +336,17 @@ async function scanPool(n=36){const coins=await allCoins();const top=coins.slice
   const seen=new Set(),pool=[];for(const c of[...top,...movers])if(!seen.has(c.symbol)){seen.add(c.symbol);pool.push(c);}return pool;}
 async function mapLimit(items,limit,fn){const out=[];let i=0;await Promise.all(Array.from({length:limit},async()=>{while(i<items.length){const idx=i++;try{out[idx]=await fn(items[idx]);}catch(e){out[idx]=null;}}}));return out.filter(Boolean);}
 async function marketScan(){const pool=await scanPool(36);
+  const market=marketContext(await allCoins().catch(()=>[]));
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',150);
-    const r=analyzeCandles(d.candles,{funding:c.funding});
-    const reasons=r.signals.filter(s=>Math.abs(s.vote)>=0.5).slice(0,4).map(s=>s.detail);
+    const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h,market});
+    const reasons=[...(r.reversalRisk.triggered?[r.reversalRisk.message]:[]),
+      ...r.signals.filter(s=>Math.abs(s.vote)>=0.5).slice(0,4).map(s=>s.detail)];
     return{symbol:c.symbol,price:c.price,change24h:c.change24h,usdtVolume:c.usdtVolume,coinVolume:c.coinVolume,
-      funding:c.funding,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,reasons};});
-  const buying=rows.filter(r=>r.bullish>=58).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
-  const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
-  return{buying,selling,scanned:rows.length,note:'Live 4h scan of most-traded coins and biggest movers, computed in your browser. Estimates only, not financial advice.'};}
+      funding:c.funding,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,reasons,
+      reversalRisk:r.reversalRisk,shortTerm:r.shortTerm,trend:r.trend};});
+  const buying=rows.filter(r=>r.bullish>=58&&!r.reversalRisk.triggered).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
+  const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)||r.reversalRisk.triggered).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
+  return{buying,selling,scanned:rows.length,note:'Live 4h scan of most-traded coins and biggest movers, computed in your browser, with top-gainer exhaustion guardrail (coins falling from their high on distribution volume are excluded from Buying and shown under Selling pressure). Estimates only, not financial advice.'};}
 const marketScanCached=()=>cached('scan',120000,marketScan);
 async function levelWatchRaw(){const pool=await scanPool(36);
   // include watchlist coins in the scan pool
@@ -205,8 +355,8 @@ async function levelWatchRaw(){const pool=await scanPool(36);
     for(const s of watch)if(!pool.some(c=>c.symbol===s)){const c=coins.find(x=>x.symbol===s);if(c)pool.push(c);}}catch(e){}
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',200);
     const st=levelState(d.candles);if(!st||!st.states.length)return null;
-    const r=analyzeCandles(d.candles,{funding:c.funding});
-    return{symbol:c.symbol,price:st.price,change24h:c.change24h,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,funding:c.funding,
+    const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h});
+    return{symbol:c.symbol,price:st.price,reversalRisk:r.reversalRisk,change24h:c.change24h,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,funding:c.funding,
       states:st.states.map(s=>({kind:s.kind,levelPrice:s.level.price,levelType:s.level.type,touches:s.level.touches,
         distanceAtr:+s.distanceAtr.toFixed(2),volumeMultiple:+s.volMult.toFixed(2),volumeConfirmed:s.volumeConfirmed}))};});
   const groups={justBroke:[],retesting:[],nearLevel:[]};
@@ -916,7 +1066,17 @@ function liquidation(input){
 function deepAnalysis(input){
   const {symbol,meta,candles4h,daily,hourly,btcDaily,timeframes,fundamentals,openInterest}=input;
   const now=input.now||new Date();
-  const base=analyzeCandles(candles4h,{funding:meta?meta.funding:null});
+  const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
+    high24h:meta?meta.high24h:null,market:input.market||null};
+  const base=analyzeCandles(candles4h,ctx);
+  // Short-term exhaustion from 15m candles can be stronger than the 4h read
+  // (EDEN-type top: 4h trend still up, 15m already distributing).
+  let shortRev=null;
+  if(input.candles15m&&input.candles15m.length>=30){
+    try{const r15=analyzeCandles(input.candles15m,ctx);shortRev=r15.reversalRisk;}catch(e){}}
+  const rev=(shortRev&&shortRev.triggered&&
+    (!base.reversalRisk.triggered||shortRev.penaltyPoints>base.reversalRisk.penaltyPoints))
+    ?shortRev:base.reversalRisk;
   const price=base.price;
   const fib=fibonacci(daily),piv=pivots(daily);
   const reg30=regression(daily,30),reg90=regression(daily,90);
@@ -931,21 +1091,72 @@ function deepAnalysis(input){
   }:null;
   const whale=whaleProxy(hourly);
   const history=historyStats(daily);
-  // Evidence adjustments on top of the 16-signal base, each capped + explained
+  // Evidence adjustments on top of the signal base, each capped + explained.
+  // Coin dynamics + market dynamics: every adjustment states its points so
+  // the user can see exactly what moved the probability and by how much.
   const adjustments=[];
   let evidence=base.bullish;
-  const adjust=(pts,text)=>{evidence+=pts;adjustments.push({points:pts,text});};
-  if(relStrength&&relStrength.vsBtc30dPct!=null)
-    adjust(clamp(Math.round(relStrength.vsBtc30dPct/10),-5,5),
-      `Relative strength vs BTC 30d: ${relStrength.vsBtc30dPct>=0?'+':''}${relStrength.vsBtc30dPct}% (${relStrength.regime})`);
+  const adjust=(pts,text)=>{pts=Math.round(pts);if(!pts)return;evidence+=pts;adjustments.push({points:pts,text});};
+  if(relStrength&&relStrength.vsBtc30dPct!=null){
+    // After a parabolic run, 30d relative strength is exhaustion, not fresh
+    // strength — dampen it when the reversal guardrail has triggered.
+    const raw=clamp(Math.round(relStrength.vsBtc30dPct/10),-5,5);
+    adjust(rev.triggered&&raw>0?Math.floor(raw/2):raw,
+      `Relative strength vs BTC 30d: ${relStrength.vsBtc30dPct>=0?'+':''}${relStrength.vsBtc30dPct}% (${relStrength.regime})${rev.triggered&&raw>0?' — halved: past strength after a top is exhaustion risk':''}`);}
   if(reg30)adjust(clamp(Math.round(reg30.slopePctPerDay*2),-5,5),
     `30d log-price trend ${reg30.slopePctPerDay>=0?'+':''}${reg30.slopePctPerDay}%/day (R² ${reg30.r2})`);
-  if(vp)adjust(price>vp.pointOfControl?2:-2,
-    `Price ${vp.priceVsPocPct>=0?'+':''}${vp.priceVsPocPct}% vs volume point of control`);
+  if(vp){
+    const farAbovePoc=vp.priceVsPocPct>50;
+    adjust(rev.triggered||farAbovePoc?-2:(price>vp.pointOfControl?2:-2),
+      `Price ${vp.priceVsPocPct>=0?'+':''}${vp.priceVsPocPct}% vs volume point of control${farAbovePoc?' — far above the volume base: overextension / profit-booking zone':''}`);}
   if(whale&&whale.latestHourVsMedian>=3)
-    adjust(perf.change1dPct>=0?2:-2,
-      `Latest hourly volume ${whale.latestHourVsMedian}× median (whale-size proxy) with 1d move ${perf.change1dPct}%`);
+    adjust(rev.triggered||rev.ret3Pct<0?-3:(perf.change1dPct>=0?2:-2),
+      `Latest hourly volume ${whale.latestHourVsMedian}× median (whale-size proxy) with 1d move ${perf.change1dPct}%${rev.triggered?' — heavy volume while price falls from the high reads as distribution, not accumulation':''}`);
+  // Market-wide dynamics: BTC/breadth regime + CoinGecko global market.
+  if(input.market&&(input.market.btcChange24h!=null||input.market.breadthPct!=null))
+    adjust(clamp(Math.round((input.market.btcChange24h||0)/2+
+      ((input.market.breadthPct??50)-50)/15),-4,4),
+      `Market regime: BTC 24h ${input.market.btcChange24h==null?'—':input.market.btcChange24h.toFixed(2)+'%'}, breadth ${input.market.breadthPct==null?'—':input.market.breadthPct.toFixed(0)+'% of top-50 up'} (${input.market.regime})`);
+  const global=input.marketGlobal||null;
+  if(global&&global.marketCapChange24hPct!=null)
+    adjust(clamp(Math.round(global.marketCapChange24hPct/2),-3,3),
+      `Total crypto market cap 24h ${global.marketCapChange24hPct>=0?'+':''}${Number(global.marketCapChange24hPct).toFixed(2)}%, BTC dominance ${global.btcDominancePct!=null?Number(global.btcDominancePct).toFixed(1)+'%':'—'} (CoinGecko global)`);
+  if(global&&global.isTrending)
+    adjust(rev.triggered?-2:1,
+      rev.triggered?'Coin is trending / top-gainer attention while falling from its high — crowded exit risk'
+        :'Coin is in CoinGecko trending (attention proxy, not news sentiment)');
+  // Coin dynamics: volatility regime, liquidity, funding crowding, ATH distance.
+  if(vol.atrPctOfPrice!=null&&vol.atrPctOfPrice>=6)
+    adjust(rev.triggered?-3:-1,
+      `Volatility regime: 4h ATR is ${vol.atrPctOfPrice}% of price — moves are violent, probability confidence reduced`);
+  if(meta&&meta.usdtVolume!=null){
+    if(meta.usdtVolume<1000000)adjust(-2,`Liquidity: 24h USDT volume only $${Math.round(meta.usdtVolume).toLocaleString()} — thin book, slippage/gap risk`);
+    else if(meta.usdtVolume>=50000000)adjust(1,`Liquidity: deep 24h USDT volume $${Math.round(meta.usdtVolume).toLocaleString()}`);}
+  if(meta&&meta.funding!=null&&Math.abs(meta.funding)>=0.0005)
+    adjust(meta.funding>0?-3:(rev.ret3Pct<0?-2:2),
+      `Funding crowding: ${(meta.funding*100).toFixed(4)}% — ${meta.funding>0?'longs crowded/paying, liquidation cascade risk below':'shorts crowded/paying'+(rev.ret3Pct<0?', but price falling so short pressure dominates now':', squeeze fuel if price holds')}`);
+  if(fundamentals&&fundamentals.athChangePct!=null&&fundamentals.athChangePct>=-10)
+    adjust(rev.triggered?-3:-1,
+      `Near all-time high: ${Number(fundamentals.athChangePct).toFixed(1)}% from CoinGecko ATH — overhead supply / profit-booking zone`);
+  if(openInterest&&openInterest.usdtApprox&&meta&&meta.usdtVolume)
+    adjust(openInterest.usdtApprox>meta.usdtVolume*2&&rev.triggered?-2:0,
+      `Open interest proxy ~$${Math.round(openInterest.usdtApprox).toLocaleString()} vs 24h volume $${Math.round(meta.usdtVolume).toLocaleString()} — leveraged positioning large vs spot flow`);
+  // Short-term exhaustion penalty/cap on the final evidence score. The 4h
+  // base already includes its own guardrail; apply only the extra short-term
+  // part so it is not double-counted.
+  if(rev.triggered){
+    const extraPenalty=Math.max(0,rev.penaltyPoints-(base.reversalRisk.triggered?base.reversalRisk.penaltyPoints:0));
+    if(extraPenalty>0)adjust(-extraPenalty,
+      `Short-term exhaustion guardrail (15m): ${rev.message}`);
+  }
   evidence=Math.round(clamp(evidence,5,95));
+  if(rev.triggered)evidence=Math.min(evidence,rev.bullishCap);
+  const shortBullish=timeframes&&timeframes['15m']
+    ?Math.round(timeframes['15m'].bullish*0.6+(timeframes['1h']?timeframes['1h'].bullish:timeframes['15m'].bullish)*0.4)
+    :base.shortTerm.bullish;
+  const trendBullish=timeframes&&timeframes['4h']
+    ?Math.round(timeframes['4h'].bullish*0.55+(timeframes['1d']?timeframes['1d'].bullish:timeframes['4h'].bullish)*0.45)
+    :base.trend.bullish;
   // Launch date as astrological birth date: CoinGecko genesis_date first,
   // then CoinGecko listing timestamp, then first fetched candle (proxy).
   const launch=(fundamentals&&fundamentals.genesisDate)
@@ -965,7 +1176,12 @@ function deepAnalysis(input){
     evidence:{bullishPct:evidence,bearishPct:100-evidence,
       baseSignalBullishPct:base.bullish,adjustments,signals:base.signals,
       timeframes:timeframes||null,
-      method:'15 technical signals (EMA, RSI, MACD, momentum, volume, Bollinger, funding, ADX, Stochastic, VWAP, OBV, Ichimoku, divergence, candlestick, S/R proximity) + capped adjustments for relative strength vs BTC, 30d trend regression, volume profile position and whale-size volume proxy'},
+      shortTerm:{bullish:shortBullish,bearish:100-shortBullish,
+        basis:'15m (60%) + 1h (40%) — next-move read incl. exhaustion guardrail'},
+      trend:{bullish:trendBullish,bearish:100-trendBullish,
+        basis:'4h (55%) + 1d (45%) — lagging trend read'},
+      reversalRisk:rev,scoreBreakdown:base.scoreBreakdown,
+      method:'Technical signals (EMA, RSI, MACD, recent momentum, volume direction accumulation/distribution, Bollinger, funding crowding, ADX, Stochastic, VWAP, OBV, Ichimoku, divergence, candlestick, S/R proximity, market regime) + top-gainer exhaustion guardrail (drawdown from recent high, distribution volume, bullish cap) + capped, explained adjustments for relative strength vs BTC, trend regression, volume profile, whale-size volume, market-wide dynamics (BTC/breadth/global market cap/trending), volatility, liquidity, funding, ATH distance and open-interest proxy'},
     astro:{leanBullishPct:astro.score.leanBullishPct,leanBearishPct:astro.score.leanBearishPct,
       weightInCombinedPct:10,...astro},
     combined:{bullishPct:combinedBullish,bearishPct:100-combinedBullish,
@@ -978,13 +1194,15 @@ function deepAnalysis(input){
       volatility:vol,volumeProfile:vp},
     volumeTargets:volumeTargets(daily,price,meta),
     market:{meta:meta||null,performance:perf,relativeStrength:relStrength,
+      regime:input.market||null,global:global,
+      unlockEventRisk:'Unlock/event schedule unavailable from free public data tested — not invented. Check the project/token unlock calendar before trusting a top-gainer move.',
       whaleProxy:whale,openInterest:openInterest||null,
       openInterestNote:openInterest?'Gate.io perpetual open interest proxy (total_size × quanto multiplier)':'Open interest unavailable for this coin from public data'},
     fundamentals:fundamentals||null,
     fundamentalsNote:fundamentals?'CoinGecko public data (free tier, may be delayed/rate-limited; symbol match chosen by highest market cap when several coins share a symbol)':'Fundamentals unavailable from free public data for this symbol — not invented',
     history,
     launchDateUsed:launch,upcomingDatesToWatch:[...(astro.upcomingTransitAspects90d||[]),...astro.upcomingEvents].sort((a,b)=>a.date.localeCompare(b.date)).slice(0,30),
-    news:{note:'No reliable free CORS-friendly news API without a key was verified, so no headlines are fabricated — use these search links',
+    news:{note:'News sentiment: no reliable free CORS-friendly headline API without a key was verified (CryptoCompare 401 API-key-required, GDELT 429 rate-limited, tested 9 Dec 2026), so no headlines or sentiment scores are fabricated. CoinGecko global market-cap change + trending attention are used as labelled market proxies above; price/volume reaction (distribution vs accumulation) is the news-reaction proxy in the score. Use these search links for actual headlines.',
       links:[
         {label:'Google News search',url:`https://news.google.com/search?q=${q}`},
         {label:'CoinDesk search',url:`https://www.coindesk.com/search/?q=${encodeURIComponent(symbol)}`},
@@ -1027,6 +1245,26 @@ async function openInterest(symbol){
       longUsers:contract?contract.long_users:null,shortUsers:contract?contract.short_users:null};
   }catch(e){return null;}
 }
+async function marketGlobal(symbol){
+  // CoinGecko free public API, verified CORS * with a github.io Origin
+  // (9 Dec 2026). No news headlines: CryptoCompare needs an API key (401)
+  // and GDELT rate-limited (429) when tested — never fabricate headlines.
+  try{return await cached('cg-global',300000,async()=>{
+    const [g,t]=await Promise.all([
+      getJSON('https://api.coingecko.com/api/v3/global').catch(()=>null),
+      getJSON('https://api.coingecko.com/api/v3/search/trending').catch(()=>null)]);
+    const data=g&&g.data?g.data:null;
+    const trending=(t&&t.coins?t.coins:[]).map(x=>String(x.item?.symbol||'').toUpperCase()).filter(Boolean);
+    if(!data&&!trending.length)return null;
+    return{source:'CoinGecko global + trending (free public API)',
+      marketCapChange24hPct:data?data.market_cap_change_percentage_24h_usd:null,
+      btcDominancePct:data&&data.market_cap_percentage?data.market_cap_percentage.btc:null,
+      ethDominancePct:data&&data.market_cap_percentage?data.market_cap_percentage.eth:null,
+      totalMarketCapUsd:data&&data.total_market_cap?data.total_market_cap.usd:null,
+      trendingSymbols:trending.slice(0,15),
+      isTrending:symbol?trending.includes(symbol):false};
+  });}catch(e){return null;}
+}
 async function resolveSymbol(raw){
   const q=String(raw||'BTC').trim().toUpperCase().replace(/\s+/g,' ').replace(/USDT$/,'').trim().replace(/[^A-Z0-9 ]/g,'').trim();
   if(!q||q.length>30){const e=new Error('Enter a valid coin symbol or name, e.g. BTC or bitcoin.');e.status=400;throw e;}
@@ -1043,19 +1281,24 @@ async function resolveSymbol(raw){
 async function deepSymbol(rawSymbol){
   const {symbol,coins:coinList,resolvedFrom}=await resolveSymbol(rawSymbol);
   const meta=coinList.find(c=>c.symbol===symbol)||null;
-  const [main,daily,hourly,btcDaily,fund,oi]=await Promise.all([
+  const [main,daily,hourly,candles15m,btcDaily,fund,oi,global]=await Promise.all([
     candles(symbol,'4h',200),
     candles(symbol,'1d',1000).catch(()=>candles(symbol,'1d',200)),
     candles(symbol,'1h',100).catch(()=>null),
+    candles(symbol,'15m',150).catch(()=>null),
     symbol==='BTC'?null:candles('BTC','1d',200).catch(()=>null),
-    fundamentals(symbol),openInterest(symbol)]);
+    fundamentals(symbol),openInterest(symbol),marketGlobal(symbol)]);
+  const market=marketContext(coinList);
+  const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
+    high24h:meta?meta.high24h:null,market};
   const timeframes={};
   await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{
-    const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:await candles(symbol,t,150);
-    const r=analyzeCandles(d.candles,{funding:meta?meta.funding:null});
-    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi};}catch(e){}}));
+    const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:t==='15m'&&candles15m?candles15m:await candles(symbol,t,150);
+    const r=analyzeCandles(d.candles,ctx);
+    timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk};}catch(e){}}));
   const result=deepAnalysis({symbol,meta,candles4h:main.candles,daily:daily.candles,
-    hourly:hourly?hourly.candles:null,btcDaily:btcDaily?btcDaily.candles:daily.candles,
+    hourly:hourly?hourly.candles:null,candles15m:candles15m?candles15m.candles:null,
+    btcDaily:btcDaily?btcDaily.candles:daily.candles,market,marketGlobal:global,
     timeframes,fundamentals:fund,openInterest:oi,now:new Date()});
   return{...result,source:main.source,resolvedFrom:resolvedFrom||null};
 }
@@ -1090,6 +1333,9 @@ async function runAnalyze(sym){const seq=++analyzeSeq;
     $('#result').innerHTML=`
     <h2>${esc(d.symbol)}/USDT — ${fmt(d.price)} <span class="badge">${esc(d.source)}</span></h2>
     <div class="bar"><div class="bull" style="width:${d.bullish}%">Bullish ${d.bullish}%</div><div class="bear" style="width:${d.bearish}%">Bearish ${d.bearish}%</div></div>
+    ${d.reversalRisk&&d.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(d.reversalRisk.message)}</div>`:''}
+    ${d.shortTerm&&d.trend?`<p><b>Short-term (15m/1h): Bullish ${d.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${d.trend.bullish}%</b><br><span class="sub">${esc(d.shortTerm.basis)} · ${esc(d.trend.basis)}</span></p>`:''}
+    ${d.scoreBreakdown?`<p class="sub">Why this %: signal score before guardrail ${d.scoreBreakdown.bullishBeforeGuardrail}%${d.scoreBreakdown.guardrailPenaltyPoints?`, exhaustion penalty −${d.scoreBreakdown.guardrailPenaltyPoints} points, bullish cap ${d.scoreBreakdown.bullishCapApplied}%`:''} → final ${d.scoreBreakdown.finalBullish}%. ${esc(d.scoreBreakdown.explanation)}</p>`:''}
     <p>24h change: <b class="${m.change24h>=0?'pos':'neg'}">${m.change24h==null?'—':m.change24h.toFixed(2)+'%'}</b> ·
     USDT volume (money): <b>${money(m.usdtVolume)}</b> · Coin volume: <b>${m.coinVolume==null?'—':Number(m.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${esc(d.symbol)}</b> ·
     Funding: <b>${d.funding==null?'—':(d.funding*100).toFixed(4)+'%'}</b></p>
@@ -1184,6 +1430,8 @@ function renderDeep(d){
   <h2>${esc(d.symbol)}/USDT — ${fmt(d.price)} <span class="badge">${esc(d.source||'live data')}</span></h2>
   <h3>Direction verdict: ${esc(d.verdict)}</h3>
   ${bar('Evidence-based probability (technical + volume + funding + market context)',e.bullishPct)}
+  ${e.reversalRisk&&e.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(e.reversalRisk.message)}</div>`:''}
+  ${e.shortTerm&&e.trend?`<p><b>Short-term (15m/1h): Bullish ${e.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${e.trend.bullish}%</b><br><span class="sub">${esc(e.shortTerm.basis)} · ${esc(e.trend.basis)}</span></p>`:''}
   ${bar('Combined view — 90% evidence + 10% astrological lean (experimental)',d.combined.bullishPct)}
   <p class="sub">${esc(d.combined.formula)}</p>
   <p>Invalidation level: <b>${fmt(d.invalidationLevel)}</b> — ${esc(d.invalidationNote)}</p>
@@ -1215,6 +1463,9 @@ function renderDeep(d){
   <h3>Market, volume, whales, fundamentals</h3>
   <p>Performance: 1d ${mk.performance.change1dPct}% · 7d ${mk.performance.change7dPct}% · 30d ${mk.performance.change30dPct}% · 90d ${mk.performance.change90dPct}%</p>
   ${mk.relativeStrength?`<p>Relative strength vs BTC: 7d ${mk.relativeStrength.vsBtc7dPct}% · 30d ${mk.relativeStrength.vsBtc30dPct}% · ${esc(mk.relativeStrength.regime)}</p>`:''}
+  ${mk.regime?`<p>Market dynamics: BTC 24h ${mk.regime.btcChange24h==null?'—':mk.regime.btcChange24h.toFixed(2)+'%'} · Breadth ${mk.regime.breadthPct==null?'—':mk.regime.breadthPct.toFixed(0)+'% of top-50 coins up'} · ${esc(mk.regime.regime)} <span class="sub">(${esc(mk.regime.basis)})</span></p>`:''}
+  ${mk.global?`<p>Global market (CoinGecko): total market cap 24h ${mk.global.marketCapChange24hPct==null?'—':Number(mk.global.marketCapChange24hPct).toFixed(2)+'%'} · BTC dominance ${mk.global.btcDominancePct==null?'—':Number(mk.global.btcDominancePct).toFixed(1)+'%'} · This coin trending: <b>${mk.global.isTrending?'yes':'no'}</b> <span class="sub">(attention proxy, not news sentiment)</span></p>`:''}
+  ${mk.unlockEventRisk?`<p class="sub">Unlock/event risk: ${esc(mk.unlockEventRisk)}</p>`:''}
   <p>24h USDT volume: <b>${money(mk.meta?mk.meta.usdtVolume:null)}</b> · Coin volume: <b>${mk.meta&&mk.meta.coinVolume!=null?Number(mk.meta.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} ${esc(d.symbol)}</b> · Funding: <b>${mk.meta&&mk.meta.funding!=null?(mk.meta.funding*100).toFixed(4)+'%':'—'}</b></p>
   ${mk.whaleProxy?`<p>Whale-size volume proxy: largest hourly candle ${money(mk.whaleProxy.largestHourlyUsdt)} (${mk.whaleProxy.largestVsMedian}× median hour), latest hour ${mk.whaleProxy.latestHourVsMedian}× median. <span class="sub">${esc(mk.whaleProxy.note)}</span></p>`:''}
   <p>Open interest: ${mk.openInterest?`<b>${mk.openInterest.coinAmount!=null?Number(mk.openInterest.coinAmount).toLocaleString()+' '+esc(d.symbol):'—'}</b> (~${money(mk.openInterest.usdtApprox)})`:'unavailable'} <span class="sub">${esc(mk.openInterestNote)}</span></p>
