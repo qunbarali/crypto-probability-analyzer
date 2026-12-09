@@ -1,6 +1,6 @@
 # Crypto Probability Analyzer
 
-A live crypto analysis tool: type any coin and get a bullish % vs bearish %
+A live crypto analysis tool: type any coin, token or Stock/TradeFi instrument and get a bullish % vs bearish %
 probability, a price-level ladder with the estimated chance of reaching each
 level, a market scan, and a level watch for support/resistance breaks.
 
@@ -15,7 +15,7 @@ The `docs/` folder is a static GitHub Pages version that runs entirely in
 your browser: it fetches live public market data directly (Gate.io USDT
 perpetuals + funding, Binance spot via its public data API, both with CORS
 enabled) and does all analysis client-side. No server, no sign-up, no API
-key. It has the same Analyzer, Level Watch, Market Scan, Revival / Gainers, Deep Direction, Liquidation Calc and All Coins tabs;
+key. It has the same Analyzer, Level Watch, Market Scan, Revival / Gainers, Deep Direction, Liquidation Calc and All Instruments tabs;
 watchlist and breakout alerts are saved in your browser (localStorage).
 Browser notifications (see below) work while the page/app is open or
 installed and running; like the Node version, it sends no email notifications
@@ -167,35 +167,38 @@ and cannot alert when fully closed (no push server).
   **Approximation only:** real liquidation uses exchange mark price,
   maintenance tiers, fees and funding (not included). At 150x isolated,
   liquidation is typically well under 1% away — extremely risky.
-- **All Coins** — Binance spot USDT pairs plus USDT perpetuals (see data
-  sources below), live price, 24h change, both volume types, PERP/SPOT
-  badges, sorted by volume, with search. Tap a coin to analyze it.
+- **All Instruments** — Binance spot USDT pairs plus USDT perpetuals (see
+  data sources below), live price, 24h change, both volume types,
+  COIN / TOKEN / STOCK-TradeFi type badges plus PERP/SPOT badges, sorted by
+  volume, with search and an All / Crypto only / Stocks-TradeFi filter.
+  Counts are broken down (coins, tokens, stocks/TradeFi), never lumped
+  together as "coins". Tap an instrument to analyze it.
 - **Market Scan** — Buying candidates and Selling pressure / overbought
-  lists from a live 4h scan of the most-traded coins and biggest movers,
+  lists from a live 4h scan of the most-traded instruments and biggest movers,
   each with indicator, volume and funding reasons.
-- **Level Watch** — coins that just broke a strong support/resistance level,
+- **Level Watch** — instruments that just broke a strong support/resistance level,
   are retesting a broken level, or are near a strong level, for both support
   and resistance. A strong level is tested at least twice; a break is a
   closed 4h candle at least 0.25 ATR beyond the level; volume is flagged
   confirmed at ≥1.5× the 20-candle average, or low/unconfirmed below that.
   Near means within 0.8 ATR.
-- **Early Activity — dead coins waking up (automatic, every 10 minutes)** —
-  dead or quiet listed coins are checked automatically every 10 minutes
+- **Early Activity — quiet instruments waking up (automatic, every 10 minutes)** —
+  dead or quiet listed coins, tokens and Stock/TradeFi contracts are checked automatically every 10 minutes
   while the app/page is open (first check on page load) for FIRST activity,
   before they reach the top gainers page: latest still-forming/just-closed
-  15m candle volume vs the coin's own quiet 15m average (median of ~20h of
+  15m candle volume vs the instrument's own quiet 15m average (median of ~20h of
   prior candles), volume acceleration across consecutive 15m candles, and
-  whale-size single-candle notional. Each coin shows stage (Early = 24h move
+  whale-size single-candle notional. Each instrument shows its type badge and stage (Early = 24h move
   under +10%, Waking = +10–15%, Gainer (late) = +15% or top-15 gainer),
-  15m spike multiple, quiet baseline, both USDT and coin volume, move so
+  15m spike multiple, quiet baseline, both USDT and base volume, move so
   far, a 0–100 early score and reasons. "Whale-size" is a volume proxy only
   — public ticker/candle APIs do not identify wallets, so it is not verified
-  whale-wallet tracking. When a coin newly enters the Early activity list,
+  whale-wallet tracking. When an instrument newly enters the Early activity list,
   a browser notification is sent (see below).
-- **Dead Coin Revival / Top Gainers** — scans Binance/Gate.io listed coins
-  for dead or quiet coins (low prior ~30-day average daily volume, flat prior
+- **Quiet-Instrument Revival / Top Gainers** — scans Binance/Gate.io listed
+  instruments for dead or quiet coins/tokens/stocks (low prior ~30-day average daily volume, flat prior
   price) that suddenly get volume and price hype: 24h gain and gainer rank,
-  volume multiple vs the prior ~30-day daily average, both USDT and coin
+  volume multiple vs the prior ~30-day daily average, both USDT and base
   volume, distance to the recent high, and a 0–100 revival score with
   reasons. A separate Top Gainers list shows the current 24h gainers.
   "Recent high" is the highest daily candle in the fetched history (up to
@@ -213,11 +216,16 @@ and cannot alert when fully closed (no push server).
   nothing. While the app/page is open or installed and running, detection
   runs automatically every 10 minutes (first check on page load, and again
   when you return to the tab after 10+ minutes) and notifies when a **new**
-  coin enters the Early activity list, the Dead coin revival list, or the
-  Top gainers top 10 (max 3 per check, 2-hour per-coin cooldown unless its
-  score jumps; a coin that leaves a list and later re-enters can notify
+  instrument enters the Early activity list, the Quiet-instrument revival
+  list, or the Top gainers top 10 (max 3 per check, 2-hour per-instrument
+  cooldown unless its score jumps; an instrument that leaves a list and
+  later re-enters can notify
   again). The first-ever load only seeds the seen-lists so you are not
-  spammed; new coins since your last visit notify on the first check.
+  spammed; new instruments since your last visit notify on the first check.
+  **Every notification names the asset type correctly** — e.g. "Coin BTC",
+  "Token EDEN", "Stock/TradeFi QCOM" — a stock/TradeFi contract is never
+  called a coin. The Revival tab also has an All / Crypto only /
+  Stocks-TradeFi filter for the lists.
   Periodic background sync is registered where Chrome supports it, but
   Chrome may limit how often it runs. Honest limit: there is no push
   server, so alerts cannot be sent when the app/page is fully closed.
@@ -227,7 +235,7 @@ and cannot alert when fully closed (no push server).
   Settings → Site settings → Notifications) and set this site to
   **Allow**. 3) Check Android Settings → Apps → Chrome → Notifications is
   on and not silenced, and Do Not Disturb is off. 4) Reload the page once
-  after updating so the new service worker (cache `crypto-analyzer-v4`)
+  after updating so the new service worker (cache `crypto-analyzer-v9`)
   takes over, then test again. The status line under the buttons reports
   the last check and any notification error instead of failing silently.
 - **Installable app (PWA)** — both versions are Chrome-installable
@@ -235,7 +243,7 @@ and cannot alert when fully closed (no push server).
   install icon in the address bar, or menu → **Install app** / **Add to Home
   screen** on Android. The installed app opens standalone, caches the app
   shell for offline opening, and still fetches live market data fresh.
-- **Breakout alerts + watchlist** — add coins to your watchlist; new
+- **Breakout alerts + watchlist** — add instruments to your watchlist; new
   confirmed breaks found by Level Watch are saved to an alerts feed in your
   browser (localStorage). This standalone version does not send email
   notifications and does not scan in the background while closed.
@@ -255,13 +263,15 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 
 ## API
 
-- `GET /api/coins` — all listed coins with live price/volume
+- `GET /api/coins` — all listed instruments with live price/volume, each
+  with `assetType`/`assetLabel`/`assetNoun` (coin/token/stock) and a
+  `counts` breakdown
 - `GET /api/analyze?symbol=BTC&tf=4h` — full probability analysis
   (`tf` is one of `15m`, `1h`, `4h`, `1d`)
 - `GET /api/scan` — buying candidates / selling pressure lists
-- `GET /api/levels?watch=BTC,FIGHT` — Level Watch groups: `justBroke`, `retesting`, `nearLevel` (watchlist coins included in the scan pool)
+- `GET /api/levels?watch=BTC,FIGHT` — Level Watch groups: `justBroke`, `retesting`, `nearLevel` (watchlist instruments included in the scan pool)
 - `GET /api/deep?symbol=BTC` — Deep Direction: evidence-based probability, math (Fibonacci, pivots, regression, volatility, volume profile), fundamentals, launch-date astrological calculations (natal/transits/cycles/upcoming dates, astro lean separate, max 10% of combined), and `volumeTargets` (estimated volume required for preset/custom target prices, with range and confidence)
-- `GET /api/revival` — Early Activity list (dead coins waking up, 15m spike/whale-size volume, early score) + Dead Coin Revival list + Top Gainers
+- `GET /api/revival` — Early Activity list (quiet instruments waking up, 15m spike/whale-size volume, early score) + Quiet-Instrument Revival list + Top Gainers, with `listed`/`listedCrypto`/`listedStocks` counts
 
 ## Data sources and honest limits
 
@@ -271,11 +281,20 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
   such in the UI. Prices can differ slightly from Binance.
 - **Spot** comes from Binance's public data API (data-api.binance.vision)
   when reachable, with Gate.io spot
-  as an automatic fallback; the All Coins note says which source was used.
-- **Non-crypto filter:** perp listings can include stock, index and
-  commodity contracts (NVDA, TSLA, SPY, OPENAI, WDC, …). These are removed
-  with a denylist, so a few can still slip through — check a symbol is a real
-  crypto token before using it.
+  as an automatic fallback; the All Instruments note says which source was used.
+- **Asset types (coin / token / stock-TradeFi):** perp listings mix native
+  crypto coins (BTC, ETH, SOL…), crypto tokens (EDEN, FIGHT, DODO…) and
+  tokenized stock / ETF / index / commodity / FX contracts (NVDA, QCOM,
+  TSLA, SPY, XAU, OPENAI…). Stock/TradeFi contracts **stay listed** but are
+  classified, badged `STOCK / TradeFi`, and named "Stock/TradeFi <symbol>"
+  in every list and notification — never called coins. Classification
+  (`lib/assetType.js`, mirrored in both frontends) is **best-effort from
+  symbol lists**: known stock/TradeFi tickers, a tokenized-stock suffix
+  pattern (NVDAB/TSLAX = known ticker + B/X), known native coins, and token
+  as the default for other crypto. A symbol shared by a stock and a crypto
+  token can be misclassified; the badge shows the classification used.
+  Only stablecoins and leveraged tokens are filtered out. Market breadth
+  (top-50) counts crypto instruments only, so stocks do not pollute it.
 - **Probabilities are estimates** from indicator scoring and ATR distance,
   not statistical forecasts and not a promise. Markets can move against any
   reading, especially thin, leveraged, low-cap coins.
@@ -303,7 +322,8 @@ server.js          Node http server + API (no dependencies)
 lib/indicators.js  EMA, RSI, MACD, ADX, Stochastic, VWAP, OBV, Ichimoku, ATR, S/R levels
 lib/analysis.js    Signal scoring, probability ladder, Level Watch classification
 lib/pressure.js    Buying vs selling pressure volume analysis (CVD, absorption, divergence)
-lib/revival.js     Early Activity + Dead Coin Revival / Top Gainers detection and scoring
+lib/assetType.js   Coin / token / Stock-TradeFi classification + notification naming
+lib/revival.js     Early Activity + Quiet-Instrument Revival / Top Gainers detection and scoring
 lib/astro.js       Astronomical positions/aspects/cycles computed in code (experimental astro lean)
 lib/deep.js        Deep Direction: math, fundamentals context, evidence vs astro probability
 lib/calculators.js Volume-required-for-target estimate + futures liquidation calculator
@@ -321,8 +341,8 @@ MIT © Qunbar Ayyaz — see [LICENSE](LICENSE).
   by base volume, EMA seeded from an SMA, multi-timeframe agreement now counts
   in the Analyzer bullish %, S/R touches must be separated in time, ladder
   prices never go negative, liquidation warning quotes the isolated distance
-  even in cross mode, maintenance rate 0% is honoured, denylisted symbols
-  (stablecoins/leveraged/stock contracts) are rejected with an explanation,
+  even in cross mode, maintenance rate 0% is honoured, filtered symbols
+  (stablecoins/leveraged tokens) are rejected with an explanation,
   notification cooldown coins stay eligible to alert later, stored
   recent/watchlist/alert symbols are validated, and single quotes are escaped
   in inline handlers.

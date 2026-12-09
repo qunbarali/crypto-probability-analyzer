@@ -5,7 +5,7 @@
    throws on `new Notification()` from the page. There is no push server,
    so fully-closed push alerts are not possible; periodic background sync
    is best-effort and Chrome may limit it. */
-const CACHE='crypto-analyzer-v8';
+const CACHE='crypto-analyzer-v9';
 const SHELL=['.','index.html','styles.css','app.js','manifest.webmanifest','icons/icon.svg'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});

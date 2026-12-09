@@ -5,6 +5,59 @@ const safeParse=(key,fallback)=>{try{const v=JSON.parse(localStorage.getItem(key
 const validSym=s=>/^[A-Z0-9]{1,20}$/.test(s||'');
 const money=n=>(n==null||!isFinite(n))?'—':(n<0?'-$':'$')+Math.abs(Number(n)).toLocaleString(undefined,{maximumFractionDigits:Math.abs(n)<1?4:0});
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// ASSET-TYPE-START (pure logic, no DOM — unit-tested in Node; mirrored in
+// public/app.js and docs/app.js, keep the three copies in sync)
+const STOCK_TRADEFI=new Set(('NVDA QCOM TSLA AAPL MSFT AMZN GOOGL GOOG META AMD INTC NFLX BABA AVGO ORCL SMCI PLTR HOOD COIN MSTR MRVL CRWD PANW SNOW SHOP PYPL UBER ABNB BKNG MAR HLT DAL UAL AAL LUV FDX UPS CAT HON MMM LMT RTX NOC GD CRM ADBE CSCO ACN IBM TXN AMAT LRCX KLAC ASML ADI NXPI MCHP CDNS SNPS INTU FTNT ZS DDOG TEAM WDAY RBLX DKNG MARA RIOT CLSK HUT BITF TSM SAP NVO AZN SHEL BP SONY MU WDC STX SKHYNIX SKHY SNDK SPCX OPENAI ANTHROPIC ARM SQ JPM BAC WFC GS BLK SCHW AXP UNH JNJ LLY ABBV MRK PFE TMO ABT DHR BMY AMGN GILD CVS MDT HD LOW COST WMT TGT MCD SBUX NKE DIS PEP PG PM MO XOM CVX COP SLB EOG JD PDD BIDU NIO XPEV RIVN LCID SPY QQQ DIA IWM VOO VTI VEA VWO GLD SLV USO UNG TLT IEF LQD HYG XLF XLK XLE XLV XLI XLY XLP XLU XLB XLRE SOXL SOXS TQQQ SQQQ UPRO SPXU UVXY VIXY ARKK EWY EEM EFA ITA DRAM SPX NDX DJI VIX XAU XAG XPT XPD WTI BRENT USOIL UKOIL NATGAS CL BZ EUR GBP JPY AUD CAD CHF NZD SAMSUNG CRCL NBIS SNXX RKLB KORU AXTI AAOI DELL CBRS CRWV IREN GLW COHR FRHC BMNR ASTS MRNA DJT USAR LITE TENCENT XIAOMI HYUNDAI ZHONGJI MINIMAX UNITREE NAS100 SPX500 AUS200 US2000 JPN225 SOFTBANK LENOVO MEITUAN MOUTAI KIOXIA POPMART KUAISHOU DANGOTE NEURALINK ANDURIL KALSHI POLYMARKET GBPUSD EURUSD USDBRL HSCHKD BEIGENE SAMSUNGEM LGELECTRONICS CAMBRICON FUTUON EOPTOLINK ACCELINK SKSQUARE LUXSHARE SUNGROW WUXIBIO WUXIAPPTEC MONTAGE UBTECH WINBOND').split(' '));
+const NATIVE_COINS=new Set(('BTC ETH SOL BNB XRP ADA DOGE TRX LTC BCH XLM DOT AVAX ATOM NEAR FIL ETC XMR ZEC DASH HBAR ALGO VET ICP APT SUI SEI TIA TON KAS EGLD FLOW XTZ EOS NEO IOTA MIOTA RUNE KAVA CELO MINA ZIL ONT QTUM ICX WAVES BSV XEC KDA STX AR LUNA LUNC FTM KSM GLMR MOVR ASTR INJ OSMO AKT SCRT JUNO CRO THETA ONE XDC HNT CORE CFX KAIA KLAY STRAX ZEN BTG RVN DGB SYS NANO XNO IOTX ONE CSPR EWT ROSE OASIS WAXP FIO HIVE STEEM TAO HYPE MON BERA POL').split(' '));
+function classifyAsset(symbol){
+  const sym=String(symbol||'').trim().toUpperCase().replace(/_?USDT$/,'');
+  if(STOCK_TRADEFI.has(sym))return 'stock';
+  // Tokenized-stock suffixes: NVDAB / TSLAB (B) and NVDAX / SPYX (X) wrap a
+  // known stock/ETF ticker. Only when the base is a known stock ticker, so
+  // ordinary crypto symbols ending in B/X are not misclassified.
+  if(sym.length>3&&/[BX]$/.test(sym)&&STOCK_TRADEFI.has(sym.slice(0,-1)))return 'stock';
+  if(sym.length>6&&sym.endsWith('HKD'))return 'stock'; // HK-listed stock contracts, e.g. TENCENTHKD
+  if(NATIVE_COINS.has(sym))return 'coin';
+  return 'token';
+}
+const ASSET_INFO={
+  coin:{type:'coin',label:'COIN',noun:'Coin',nounLower:'coin',plural:'coins'},
+  token:{type:'token',label:'TOKEN',noun:'Token',nounLower:'token',plural:'tokens'},
+  stock:{type:'stock',label:'STOCK / TradeFi',noun:'Stock/TradeFi',nounLower:'stock/TradeFi instrument',plural:'stocks/TradeFi instruments'}};
+function assetInfo(symbol,row){
+  const t=row&&ASSET_INFO[row.assetType]?row.assetType:classifyAsset(symbol||(row&&row.symbol));
+  return ASSET_INFO[t];
+}
+function assetFields(symbol){const a=assetInfo(symbol);
+  return{assetType:a.type,assetLabel:a.label,assetNoun:a.noun};}
+// Notification text: always named by type — "Stock/TradeFi QCOM",
+// "Token EDEN", "Coin BTC" — never "coin QCOM".
+function assetAlertText(category,row){
+  const r=row||{},a=assetInfo(r.symbol,r),name=`${a.noun} ${r.symbol}`;
+  const chg=`${r.change24h>=0?'+':''}${Number(r.change24h||0).toFixed(category==='early'?2:1)}% in 24h`;
+  if(category==='early')return{title:`Early activity: ${name} waking up`,
+    body:`Quiet ${a.nounLower} getting first activity: 15m volume ${r.spikeMultiple}× quiet average${r.whaleSize?' · whale-size volume':''} · price move so far ${chg} · Early score ${r.earlyScore}/100. Analysis only, not financial advice.`,
+    tag:'early-'+r.symbol};
+  if(category==='revival')return{title:`Revival alert: ${name} ${chg}`,
+    body:`Volume ${r.volumeMultiple}× prior average · Revival score ${r.revivalScore}/100${r.isNewRecentHigh?' · New recent high':''}. Analysis only, not financial advice.`,
+    tag:'revival-'+r.symbol};
+  return{title:`Top gainer: ${name} ${chg}`,
+    body:`New in the Top gainers top 10 (gainer #${r.gainRank??'—'})${r.volumeMultiple!=null?' · Volume '+r.volumeMultiple+'× prior average':''}. Analysis only, not financial advice.`,
+    tag:'gainer-'+r.symbol};
+}
+// ASSET-TYPE-END
+// Asset-type badge + type filter (coin / token / stock-TradeFi naming).
+const assetBadge=(symbol,row)=>`<span class="badge">${esc(assetInfo(symbol,row).label)}</span>`;
+const assetName=(symbol,row)=>`${assetInfo(symbol,row).noun} ${symbol}`;
+function typeFilterMatch(row,filter){
+  const t=assetInfo(row&&row.symbol,row).type;
+  return !filter||filter==='all'||(filter==='crypto'&&t!=='stock')||(filter==='stock'&&t==='stock');
+}
+function assetCountsText(rows){
+  const c={coin:0,token:0,stock:0};for(const r of rows)c[assetInfo(r.symbol,r).type]++;
+  return `${rows.length} instruments (${c.coin} coins, ${c.token} tokens, ${c.stock} stocks/TradeFi)`;
+}
+
 async function api(path){const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),45000);
   try{const r=await fetch(path,{signal:ctrl.signal});const text=await r.text();
     let j=null;try{j=JSON.parse(text);}catch(e){}
@@ -30,7 +83,7 @@ function pressureHtml(p,byTf,symbol){
   <div class="bar"><div class="bull" style="width:${p.buyingPct}%">Buying ${p.buyingPct}%</div><div class="bear" style="width:${p.sellingPct}%">Selling ${p.sellingPct}%</div></div>
   <p><b>${esc(p.verdict)}</b><br>
   Last 5 candles: buying volume <b>${money(p.recent5.buyUsdt)}</b> vs selling <b>${money(p.recent5.sellUsdt)}</b> USDT ·
-  est. coin volume buying <b>${Number(p.recent5.buyCoinEst).toLocaleString()} ${esc(symbol||'')}</b> vs selling <b>${Number(p.recent5.sellCoinEst).toLocaleString()} ${esc(symbol||'')}</b> ·
+  est. ${assetInfo(symbol).nounLower} volume buying <b>${Number(p.recent5.buyCoinEst).toLocaleString()} ${esc(symbol||'')}</b> vs selling <b>${Number(p.recent5.sellCoinEst).toLocaleString()} ${esc(symbol||'')}</b> ·
   Buy/sell ratio <b>${p.buySellRatio??'—'}</b> · CVD <b>${esc(p.cvdDirection)}</b> ·
   Pressure shift <b>${p.pressureShiftPct>=0?'+':''}${p.pressureShiftPct} pts</b> vs prior 15 candles ·
   Volume <b>${p.volumeMultipleRecent}×</b> earlier average${p.climaxVolume?' · <b>climax volume</b>':''}
@@ -48,21 +101,21 @@ function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chi
 let analyzeSeq=0;
 async function analyze(sym){const seq=++analyzeSeq;
   sym=(sym||$('#symbol').value).trim().toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
-  if(!validSym(sym)&&!/^[A-Z0-9 ]{2,30}$/.test(sym)){$('#result').textContent='Enter a valid coin symbol or name, e.g. BTC or bitcoin.';return;}
+  if(!validSym(sym)&&!/^[A-Z0-9 ]{2,30}$/.test(sym)){$('#result').textContent='Enter a valid instrument symbol or name, e.g. BTC, bitcoin, EDEN or NVDA.';return;}
   $('#result').textContent='Analyzing '+sym+'…';
   try{const d=await api(`/api/analyze?symbol=${encodeURIComponent(sym)}&tf=${$('#tf').value}`);if(seq!==analyzeSeq)return;
     $('#symbol').value=d.symbol;recent=[d.symbol,...recent.filter(x=>x!==d.symbol)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
     const m=d.meta||{};
     const ladder=(rows,cls)=>rows.map(r=>`<tr><td>${fmt(r.price)}</td><td class="${cls}">${r.chance}%</td><td>${r.touches?r.touches+' touches':'ATR step'}</td></tr>`).join('');
     $('#result').innerHTML=`
-    <h2>${esc(d.symbol)}/USDT — ${fmt(d.price)} <span class="badge">${esc(d.source)}</span></h2>
+    <h2>${esc(assetName(d.symbol,d))}/USDT — ${fmt(d.price)} ${assetBadge(d.symbol,d)} <span class="badge">${esc(d.source)}</span></h2>
     <div class="bar"><div class="bull" style="width:${d.bullish}%">Bullish ${d.bullish}%</div><div class="bear" style="width:${d.bearish}%">Bearish ${d.bearish}%</div></div>
     ${d.reversalRisk&&d.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(d.reversalRisk.message)}</div>`:''}
     ${d.shortTerm&&d.trend?`<p><b>Short-term (15m/1h): Bullish ${d.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${d.trend.bullish}%</b><br><span class="sub">${esc(d.shortTerm.basis)} · ${esc(d.trend.basis)}</span></p>`:''}
     ${pressureHtml(d.pressure,d.pressureByTimeframe,d.symbol)}
     ${d.scoreBreakdown?`<p class="sub">Why this %: signal score before guardrail ${d.scoreBreakdown.bullishBeforeGuardrail}%${d.scoreBreakdown.guardrailPenaltyPoints?`, exhaustion penalty −${d.scoreBreakdown.guardrailPenaltyPoints} points, bullish cap ${d.scoreBreakdown.bullishCapApplied}%`:''} → final ${d.scoreBreakdown.finalBullish}%. ${esc(d.scoreBreakdown.explanation)}</p>`:''}
     <p>24h change: <b class="${m.change24h>=0?'pos':'neg'}">${m.change24h==null?'—':m.change24h.toFixed(2)+'%'}</b> ·
-    USDT volume (money): <b>${money(m.usdtVolume)}</b> · Coin volume: <b>${m.coinVolume==null?'—':Number(m.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${esc(d.symbol)}</b> ·
+    USDT volume (money): <b>${money(m.usdtVolume)}</b> · ${esc(assetInfo(d.symbol,d).noun)} volume: <b>${m.coinVolume==null?'—':Number(m.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${esc(d.symbol)}</b> ·
     Funding: <b>${d.funding==null?'—':(d.funding*100).toFixed(4)+'%'}</b></p>
     <p>RSI ${d.rsi.toFixed(1)} · ADX ${d.adx.toFixed(1)} · Stochastic ${d.stochK.toFixed(1)} · VWAP distance ${d.vwapDistPct.toFixed(2)}% ·
     Timeframes: ${Object.entries(d.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · ')}</p>
@@ -81,10 +134,10 @@ $('#tf').onchange=()=>analyze();
 let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];watch=[...new Set(watch.filter(s=>validSym(s)))].slice(0,50);
 let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];alerts=alerts.filter(a=>a&&validSym(a.symbol)).slice(0,100);
 function saveWatch(){localStorage.setItem('watchlist',JSON.stringify(watch));renderWatch();}
-function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</span><button onclick="removeWatch('${esc(s)}')">×</button>`).join(' '):'No coins yet — add one from the Analyzer tab.';
-  $('#alerts').innerHTML=alerts.length?alerts.slice(0,20).map(a=>`<div class="card"><b>${esc(a.symbol)}</b> broke ${esc(a.kind)} at ${fmt(a.levelPrice)} — volume ${a.volumeMultiple}× average (${a.volumeConfirmed?'confirmed':'low / unconfirmed'}), ${a.touches} touches. <span class="sub">${esc(a.time)}</span></div>`).join(''):'No breakout alerts yet. Open Level Watch or press Refresh — new confirmed breaks of watchlist and most-traded coins are saved here.';}
+function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${esc(s)}')">${esc(s)} ${assetBadge(s)}</span><button onclick="removeWatch('${esc(s)}')">×</button>`).join(' '):'No instruments yet — add one from the Analyzer tab.';
+  $('#alerts').innerHTML=alerts.length?alerts.slice(0,20).map(a=>`<div class="card"><b>${esc(assetName(a.symbol,a))}</b> ${assetBadge(a.symbol,a)} broke ${esc(a.kind)} at ${fmt(a.levelPrice)} — volume ${a.volumeMultiple}× average (${a.volumeConfirmed?'confirmed':'low / unconfirmed'}), ${a.touches} touches. <span class="sub">${esc(a.time)}</span></div>`).join(''):'No breakout alerts yet. Open Level Watch or press Refresh — new confirmed breaks of watchlist and most-traded instruments are saved here.';}
 window.removeWatch=s=>{watch=watch.filter(x=>x!==s);saveWatch();};
-$('#watch-add').onclick=()=>{const s=$('#symbol').value.trim().toUpperCase().replace(/USDT$/,'');if(!validSym(s)){$('#result').textContent='Enter a valid coin symbol first, then add it to the watchlist.';return;}if(!watch.includes(s))watch.push(s);saveWatch();$('#result').insertAdjacentHTML('afterbegin',`<p class="sub">${esc(s)} added to watchlist.</p>`);};
+$('#watch-add').onclick=()=>{const s=$('#symbol').value.trim().toUpperCase().replace(/USDT$/,'');if(!validSym(s)){$('#result').textContent='Enter a valid instrument symbol first, then add it to the watchlist.';return;}if(!watch.includes(s))watch.push(s);saveWatch();$('#result').insertAdjacentHTML('afterbegin',`<p class="sub">${esc(assetName(s))} added to watchlist.</p>`);};
 
 // Level Watch
 let levelsBusy=false,levelsLoadedAt=0;
@@ -97,12 +150,12 @@ async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&
         volumeMultiple:item.state.volumeMultiple,volumeConfirmed:item.state.volumeConfirmed,touches:item.state.touches,time:new Date().toLocaleString()});changed=true;}}
     if(changed)localStorage.setItem('alerts',JSON.stringify(alerts.slice(0,100)));
     renderWatch();
-    const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Coin</th><th>Price</th><th>Level</th><th>Distance</th><th>Volume</th><th>Bullish</th><th>RSI</th></tr>
-      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a></td><td>${fmt(r.price)}</td>
+    const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Instrument</th><th>Price</th><th>Level</th><th>Distance</th><th>Volume</th><th>Bullish</th><th>RSI</th></tr>
+      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${assetBadge(r.symbol,r)}</td><td>${fmt(r.price)}</td>
       <td>${r.state.levelType} ${fmt(r.state.levelPrice)} (${r.state.touches} touches)</td><td>${r.state.distanceAtr} ATR</td>
       <td>${r.state.volumeMultiple}× ${r.state.volumeConfirmed?'<span class="pos">confirmed</span>':'<span class="neg">low</span>'}</td>
       <td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
-    levelsLoadedAt=Date.now();$('#levels').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} coins.</p>`+
+    levelsLoadedAt=Date.now();$('#levels').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} instruments.</p>`+
       table('Just broke strong support / resistance',d.justBroke)+table('Retesting a broken level',d.retesting)+table('Near a strong level',d.nearLevel);
   }catch(e){$('#levels').innerHTML='Error: '+esc(e.message)+' <button onclick="loadLevels(true)">Retry</button>';}finally{levelsBusy=false;}}
 window.loadLevels=loadLevels;$('#levels-refresh').onclick=()=>loadLevels(true);
@@ -111,27 +164,29 @@ window.loadLevels=loadLevels;$('#levels-refresh').onclick=()=>loadLevels(true);
 let scanBusy=false,scanLoadedAt=0;
 async function loadScan(force){if(scanBusy)return;if(!force&&scanLoadedAt&&Date.now()-scanLoadedAt<60000)return;scanBusy=true;$('#scan').textContent='Scanning…';
   try{const d=await api('/api/scan');
-    const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Coin</th><th>Price</th><th>24h</th><th>Bullish</th><th>RSI</th><th>Funding</th><th>Reasons</th></tr>
-      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a></td><td>${fmt(r.price)}</td>
+    const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Instrument</th><th>Price</th><th>24h</th><th>Bullish</th><th>RSI</th><th>Funding</th><th>Reasons</th></tr>
+      ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${assetBadge(r.symbol,r)}</td><td>${fmt(r.price)}</td>
       <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h.toFixed(2)}%</td><td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td>
       <td>${r.funding==null?'—':(r.funding*100).toFixed(4)+'%'}</td><td>${r.reasons.map(esc).join('<br>')}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
-    scanLoadedAt=Date.now();$('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} coins.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
+    scanLoadedAt=Date.now();$('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} instruments.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
   }catch(e){$('#scan').innerHTML='Error: '+esc(e.message)+' <button onclick="loadScan(true)">Retry</button>';}finally{scanBusy=false;}}
 window.loadScan=loadScan;$('#scan-refresh').onclick=()=>loadScan(true);
 
-// All Coins
+// All Instruments (coins, tokens, stocks/TradeFi)
 let coins=[];let coinsLoadedAt=0;
-async function loadCoins(){if(coins.length&&Date.now()-coinsLoadedAt<5*60*1000)return renderCoins();$('#coins').textContent='Loading coins…';
-  try{const d=await api('/api/coins');coins=d.coins;coinsLoadedAt=Date.now();$('#coins-note').textContent=`${coins.length} coins. ${d.note}`;renderCoins();}
+async function loadCoins(){if(coins.length&&Date.now()-coinsLoadedAt<5*60*1000)return renderCoins();$('#coins').textContent='Loading instruments…';
+  try{const d=await api('/api/coins');coins=d.coins;coinsLoadedAt=Date.now();$('#coins-note').textContent=`${assetCountsText(coins)}. ${d.note}`;renderCoins();}
   catch(e){$('#coins').textContent='Error: '+e.message;}}
 function renderCoins(){const q=$('#coin-search').value.toUpperCase();
-  const matched=coins.filter(c=>c.symbol.includes(q));const rows=matched.slice(0,100);
-  $('#coins').innerHTML=`<p class="sub">Showing ${rows.length} of ${matched.length} matching coins (sorted by 24h USDT volume).</p><table><tr><th>Coin</th><th>Price</th><th>24h</th><th>USDT volume</th><th>Coin volume</th><th>Markets</th></tr>
-  ${rows.map(c=>`<tr><td><a href="#" onclick="analyze('${esc(c.symbol)}');return false">${esc(c.symbol)}</a></td><td>${fmt(c.price)}</td>
+  const filter=($('#coin-type-filter')||{}).value||'all';
+  const matched=coins.filter(c=>c.symbol.includes(q)&&typeFilterMatch(c,filter));const rows=matched.slice(0,100);
+  $('#coins').innerHTML=`<p class="sub">Showing ${rows.length} of ${matched.length} matching instruments (sorted by 24h USDT volume). Type is best-effort from symbol lists.</p><table><tr><th>Instrument</th><th>Type</th><th>Price</th><th>24h</th><th>USDT volume</th><th>Base volume</th><th>Markets</th></tr>
+  ${rows.map(c=>`<tr><td><a href="#" onclick="analyze('${esc(c.symbol)}');return false">${esc(c.symbol)}</a></td><td>${assetBadge(c.symbol,c)}</td><td>${fmt(c.price)}</td>
   <td class="${c.change24h>=0?'pos':'neg'}">${c.change24h==null?'—':c.change24h.toFixed(2)+'%'}</td><td>${money(c.usdtVolume)}</td>
   <td>${c.coinVolume==null?'—':Number(c.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})}</td>
   <td>${c.perp?'<span class="badge">PERP</span>':''} ${c.spot?'<span class="badge">SPOT</span>':''}</td></tr>`).join('')}</table>`;}
 let coinSearchTimer=null;$('#coin-search').oninput=()=>{clearTimeout(coinSearchTimer);coinSearchTimer=setTimeout(renderCoins,120);};
+const coinTypeFilter=$('#coin-type-filter');if(coinTypeFilter)coinTypeFilter.onchange=renderCoins;
 
 
 // Deep Direction — evidence-based math + separate experimental astro lean
@@ -150,9 +205,9 @@ function renderDeep(d){
   const e=d.evidence,a=d.astro,m=d.math,mk=d.market,f=d.fundamentals;
   const ladder=(rows,cls)=>rows.map(r=>`<tr><td>${fmt(r.price)}</td><td class="${cls}">${r.chance}%</td><td>${r.touches?r.touches+' touches':'ATR step'}</td></tr>`).join('');
   const bar=(label,bull)=>`<p><b>${label}</b></p><div class="bar"><div class="bull" style="width:${bull}%">Bullish ${bull}%</div><div class="bear" style="width:${100-bull}%">Bearish ${100-bull}%</div></div>`;
-  lastDeepText=`${d.symbol}/USDT Deep Direction — ${d.verdict}. Price ${fmt(d.price)}. Evidence-based: Bullish ${e.bullishPct}% / Bearish ${e.bearishPct}%. Astrological lean (experimental, separate): Bullish ${a.leanBullishPct}%. Combined (90% evidence + 10% astro): Bullish ${d.combined.bullishPct}%. Invalidation: ${fmt(d.invalidationLevel)}. Analysis only, not financial advice. Astrology has no scientific evidence for predicting markets.`;
+  lastDeepText=`${assetName(d.symbol,d)}/USDT Deep Direction — ${d.verdict}. Price ${fmt(d.price)}. Evidence-based: Bullish ${e.bullishPct}% / Bearish ${e.bearishPct}%. Astrological lean (experimental, separate): Bullish ${a.leanBullishPct}%. Combined (90% evidence + 10% astro): Bullish ${d.combined.bullishPct}%. Invalidation: ${fmt(d.invalidationLevel)}. Analysis only, not financial advice. Astrology has no scientific evidence for predicting markets.`;
   $('#deep-result').innerHTML=`
-  <h2>${esc(d.symbol)}/USDT — ${fmt(d.price)} <span class="badge">${esc(d.source||'live data')}</span></h2>
+  <h2>${esc(assetName(d.symbol,d))}/USDT — ${fmt(d.price)} ${assetBadge(d.symbol,d)} <span class="badge">${esc(d.source||'live data')}</span></h2>
   <h3>Direction verdict: ${esc(d.verdict)}</h3>
   ${bar('Evidence-based probability (technical + volume + funding + market context)',e.bullishPct)}
   ${e.reversalRisk&&e.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(e.reversalRisk.message)}</div>`:''}
@@ -189,10 +244,10 @@ function renderDeep(d){
   <h3>Market, volume, whales, fundamentals</h3>
   <p>Performance: 1d ${mk.performance.change1dPct}% · 7d ${mk.performance.change7dPct}% · 30d ${mk.performance.change30dPct}% · 90d ${mk.performance.change90dPct}%</p>
   ${mk.relativeStrength?`<p>Relative strength vs BTC: 7d ${mk.relativeStrength.vsBtc7dPct}% · 30d ${mk.relativeStrength.vsBtc30dPct}% · ${esc(mk.relativeStrength.regime)}</p>`:''}
-  ${mk.regime?`<p>Market dynamics: BTC 24h ${mk.regime.btcChange24h==null?'—':mk.regime.btcChange24h.toFixed(2)+'%'} · Breadth ${mk.regime.breadthPct==null?'—':mk.regime.breadthPct.toFixed(0)+'% of top-50 coins up'} · ${esc(mk.regime.regime)} <span class="sub">(${esc(mk.regime.basis)})</span></p>`:''}
-  ${mk.global?`<p>Global market (CoinGecko): total market cap 24h ${mk.global.marketCapChange24hPct==null?'—':Number(mk.global.marketCapChange24hPct).toFixed(2)+'%'} · BTC dominance ${mk.global.btcDominancePct==null?'—':Number(mk.global.btcDominancePct).toFixed(1)+'%'} · This coin trending: <b>${mk.global.isTrending?'yes':'no'}</b> <span class="sub">(attention proxy, not news sentiment)</span></p>`:''}
+  ${mk.regime?`<p>Market dynamics: BTC 24h ${mk.regime.btcChange24h==null?'—':mk.regime.btcChange24h.toFixed(2)+'%'} · Breadth ${mk.regime.breadthPct==null?'—':mk.regime.breadthPct.toFixed(0)+'% of top-50 crypto instruments up'} · ${esc(mk.regime.regime)} <span class="sub">(${esc(mk.regime.basis)})</span></p>`:''}
+  ${mk.global?`<p>Global market (CoinGecko): total market cap 24h ${mk.global.marketCapChange24hPct==null?'—':Number(mk.global.marketCapChange24hPct).toFixed(2)+'%'} · BTC dominance ${mk.global.btcDominancePct==null?'—':Number(mk.global.btcDominancePct).toFixed(1)+'%'} · This ${esc(assetInfo(d.symbol,d).nounLower)} trending: <b>${mk.global.isTrending?'yes':'no'}</b> <span class="sub">(attention proxy, not news sentiment)</span></p>`:''}
   ${mk.unlockEventRisk?`<p class="sub">Unlock/event risk: ${esc(mk.unlockEventRisk)}</p>`:''}
-  <p>24h USDT volume: <b>${money(mk.meta?mk.meta.usdtVolume:null)}</b> · Coin volume: <b>${mk.meta&&mk.meta.coinVolume!=null?Number(mk.meta.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} ${esc(d.symbol)}</b> · Funding: <b>${mk.meta&&mk.meta.funding!=null?(mk.meta.funding*100).toFixed(4)+'%':'—'}</b></p>
+  <p>24h USDT volume: <b>${money(mk.meta?mk.meta.usdtVolume:null)}</b> · ${esc(assetInfo(d.symbol,d).noun)} volume: <b>${mk.meta&&mk.meta.coinVolume!=null?Number(mk.meta.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} ${esc(d.symbol)}</b> · Funding: <b>${mk.meta&&mk.meta.funding!=null?(mk.meta.funding*100).toFixed(4)+'%':'—'}</b></p>
   ${mk.whaleProxy?`<p>Whale-size volume proxy: largest hourly candle ${money(mk.whaleProxy.largestHourlyUsdt)} (${mk.whaleProxy.largestVsMedian}× median hour), latest hour ${mk.whaleProxy.latestHourVsMedian}× median. <span class="sub">${esc(mk.whaleProxy.note)}</span></p>`:''}
   <p>Open interest: ${mk.openInterest?`<b>${mk.openInterest.coinAmount!=null?Number(mk.openInterest.coinAmount).toLocaleString()+' '+esc(d.symbol):'—'}</b> (~${money(mk.openInterest.usdtApprox)})`:'unavailable'} <span class="sub">${esc(mk.openInterestNote)}</span></p>
   ${f?`<p>Fundamentals (${esc(f.source)}): ${esc(f.name||d.symbol)} · Market cap <b>${money(f.marketCap)}</b> (rank ${f.marketCapRank??'—'}) · FDV ${money(f.fullyDilutedValuation)} · Circulating supply ${f.circulatingSupply!=null?Number(f.circulatingSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · Total ${f.totalSupply!=null?Number(f.totalSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · Max ${f.maxSupply!=null?Number(f.maxSupply).toLocaleString(undefined,{maximumFractionDigits:0}):'—'} · CoinGecko ATH ${fmt(f.ath)} (${f.athChangePct!=null?Number(f.athChangePct).toFixed(1)+'% from ATH':'—'})</p>`
@@ -262,11 +317,11 @@ $('#deep-symbol').addEventListener('focus',async()=>{
 });
 window.deepAnalyze=sym=>{document.querySelector('[data-tab=deep]').click();$('#deep-symbol').value=sym;loadDeep();};
 
-// Dead Coin Revival / Top Gainers + browser notifications + PWA install
+// Quiet-instrument Revival / Top Gainers + browser notifications + PWA install
 function revivalTable(title,rows,full){
   if(!rows.length)return `<h3>${title} (0)</h3><p>None right now.</p>`;
-  return `<h3>${title} (${rows.length})</h3><table class="revival"><tr><th>Coin</th><th>Price</th><th>24h</th><th>Volume (USDT / coin)</th><th>Volume surge</th><th>Recent high</th>${full?'<th>Revival score</th><th>Reasons</th>':''}</tr>
-  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}<br><span class="sub">gainer #${r.gainRank??'—'}</span></td>
+  return `<h3>${title} (${rows.length})</h3><table class="revival"><tr><th>Instrument</th><th>Price</th><th>24h</th><th>Volume (USDT / base)</th><th>Volume surge</th><th>Recent high</th>${full?'<th>Revival score</th><th>Reasons</th>':''}</tr>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${assetBadge(r.symbol,r)} ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}<br><span class="sub">gainer #${r.gainRank??'—'}</span></td>
   <td>${fmt(r.price)}</td><td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':'+'+r.change24h.toFixed(2)+'%'}</td>
   <td>${money(r.usdtVolume)}<br><span class="sub">${r.coinVolume==null?'—':Number(r.coinVolume).toLocaleString(undefined,{maximumFractionDigits:0})} ${r.symbol}</span></td>
   <td>${r.volumeMultiple==null?'—':'<b>'+r.volumeMultiple+'×</b> prior avg'}${full&&r.priorAvgDailyVolume!=null?`<br><span class="sub">was ~${money(r.priorAvgDailyVolume)}/day</span>`:''}</td>
@@ -274,11 +329,11 @@ function revivalTable(title,rows,full){
   ${full?`<td><span class="score ${r.revivalScore>=60?'hot':''}">${r.revivalScore}/100</span></td><td>${(r.reasons||[]).map(esc).join('<br>')}</td>`:''}</tr>`).join('')}</table>`;
 }
 function earlyTable(rows){
-  if(!rows||!rows.length)return `<h3>Early activity — dead coins waking up (0)</h3><p>None right now. Quiet coins are checked automatically every 10 minutes while this page/app is open.</p>`;
-  return `<h3>Early activity — dead coins waking up (${rows.length})</h3>
-  <p class="sub">First 15m volume/activity in dead or quiet coins, before the top gainers page. Whale-size = one 15m candle with whale-size notional vs the coin's quiet average (volume proxy only, not verified whale-wallet tracking).</p>
-  <table class="revival"><tr><th>Coin</th><th>Stage</th><th>Price</th><th>Move so far</th><th>15m volume spike</th><th>Volume (USDT / coin)</th><th>Early score</th><th>Reasons</th></tr>
-  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}${r.whaleSize?'<br><span class="badge">WHALE-SIZE VOLUME</span>':''}</td>
+  if(!rows||!rows.length)return `<h3>Early activity — quiet instruments waking up (0)</h3><p>None right now. Quiet coins, tokens and stocks/TradeFi are checked automatically every 10 minutes while this page/app is open.</p>`;
+  return `<h3>Early activity — quiet instruments waking up (${rows.length})</h3>
+  <p class="sub">First 15m volume/activity in dead or quiet instruments (each named coin, token or Stock/TradeFi by type), before the top gainers page. Whale-size = one 15m candle with whale-size notional vs the instrument's quiet average (volume proxy only, not verified whale-wallet tracking).</p>
+  <table class="revival"><tr><th>Instrument</th><th>Stage</th><th>Price</th><th>Move so far</th><th>15m volume spike</th><th>Volume (USDT / base)</th><th>Early score</th><th>Reasons</th></tr>
+  ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${assetBadge(r.symbol,r)} ${r.perp?'<span class="badge">PERP</span>':''} ${r.spot?'<span class="badge">SPOT</span>':''}${r.whaleSize?'<br><span class="badge">WHALE-SIZE VOLUME</span>':''}</td>
   <td><b>${esc(r.stage)}</b></td><td>${fmt(r.price)}</td>
   <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h==null?'—':(r.change24h>=0?'+':'')+r.change24h.toFixed(2)+'%'} 24h<br><span class="sub">${r.move1hPct>=0?'+':''}${r.move1hPct}% last hour</span></td>
   <td><b>${r.spikeMultiple}×</b> quiet 15m avg<br><span class="sub">peak candle ${money(r.peakCandleUsdt)} · was ~${money(r.quietBaseline15mUsdt)}/15m (~${money(r.priorDailyEstUsdt)}/day)</span></td>
@@ -286,24 +341,31 @@ function earlyTable(rows){
   <td><span class="score ${r.earlyScore>=55?'hot':''}">${r.earlyScore}/100</span></td>
   <td>${(r.reasons||[]).map(esc).join('<br>')}</td></tr>`).join('')}</table>`;
 }
+let lastRevivalData=null;
 function renderRevival(d){
-  $('#revival').innerHTML=`<p class="sub">${esc(d.rules)} Early-scanned ${d.earlyScanned??'—'} quiet coins and ${d.scanned} revival candidates from ${d.listed} listed. ${esc(d.note||'')}</p>`+
-    earlyTable(d.early)+
-    revivalTable('Dead coin revival — quiet coins suddenly getting volume + hype',d.revival,true)+
-    revivalTable('Top gainers (24h)',d.topGainers,false);
+  lastRevivalData=d;
+  const filter=($('#revival-type-filter')||{}).value||'all';
+  const f=rows=>(rows||[]).filter(r=>typeFilterMatch(r,filter));
+  const listedText=d.listed!=null?` Listed: ${d.listed} instruments (${d.listedCrypto??'—'} crypto coins/tokens, ${d.listedStocks??'—'} stocks/TradeFi).`:'';
+  $('#revival').innerHTML=`<p class="sub">${esc(d.rules)} Early-scanned ${d.earlyScanned??'—'} quiet instruments and ${d.scanned} revival candidates.${listedText} ${esc(d.note||'')}</p>`+
+    earlyTable(f(d.early))+
+    revivalTable('Quiet-instrument revival — quiet coins/tokens/stocks suddenly getting volume + hype',f(d.revival),true)+
+    revivalTable('Top gainers (24h)',f(d.topGainers),false);
 }
+const revivalTypeFilter=$('#revival-type-filter');
+if(revivalTypeFilter)revivalTypeFilter.onchange=()=>{if(lastRevivalData)renderRevival(lastRevivalData);};
 let revivalBusy=false;
 async function loadRevival(notify){
   if(revivalBusy)return;
   if(!notify&&lastRevivalCheck&&Date.now()-lastRevivalCheck<60000)return; // tab revisit: reuse fresh scan
   revivalBusy=true;
-  if(!notify)$('#revival').textContent='Scanning dead/quiet coins for first 15m volume/activity…';
+  if(!notify)$('#revival').textContent='Scanning dead/quiet instruments for first 15m volume/activity…';
   lastRevivalCheck=Date.now();
   try{const d=await api('/api/revival'); renderRevival(d); await checkNewCoinAlerts(d);}
   catch(e){console.error('Revival check failed:',e);if(!notify)$('#revival').innerHTML='Error: '+esc(e.message)+' <button onclick="loadRevival(true)">Retry</button>';}
   finally{revivalBusy=false;}
 }
-window.loadRevival=loadRevival;$('#revival-refresh').onclick=()=>loadRevival(true); // manual refresh also notifies on new coins
+window.loadRevival=loadRevival;$('#revival-refresh').onclick=()=>loadRevival(true); // manual refresh also notifies on new instruments
 
 // Browser notifications. IMPORTANT Android Chrome fix: `new Notification()`
 // throws "Illegal constructor. Use ServiceWorkerRegistration.showNotification()
@@ -325,10 +387,10 @@ function notifyStatus(){
   else{if(btn){btn.textContent='Enable browser alerts';btn.disabled=false;}
     if(testBtn)testBtn.hidden=true;}
   const base=Notification.permission==='granted'
-    ?'Browser alerts are ON (permission granted once — you will not be asked again). Automatic check every 10 minutes while the app/page is open or installed and running; a notification is sent when a NEW coin enters the Early activity or Dead coin revival list, or the Top gainers top 10. Use "Send test notification" to verify alerts reach your notification bar. No alerts can be sent when fully closed (no push server; Chrome may also limit periodic background sync).'
+    ?'Browser alerts are ON (permission granted once — you will not be asked again). Automatic check every 10 minutes while the app/page is open or installed and running; a notification is sent when a NEW instrument enters the Early activity or Quiet-instrument revival list, or the Top gainers top 10 — named by type, e.g. Coin BTC, Token EDEN, Stock/TradeFi QCOM. Use "Send test notification" to verify alerts reach your notification bar. No alerts can be sent when fully closed (no push server; Chrome may also limit periodic background sync).'
     :Notification.permission==='denied'
     ?'Browser alerts are blocked. In Chrome: tap the lock/site icon in the address bar (or ⋮ menu → Settings → Site settings → Notifications), allow notifications for this site, then press Enable browser alerts again and use Send test notification to verify.'
-    :'Press Enable browser alerts to allow Chrome/browser notifications. You will immediately get a confirmation test notification, then automatic checks every 10 minutes notify you when new early/revival/gainer coins appear, while the app/page is open or installed and running. They cannot be sent when fully closed (no push server).';
+    :'Press Enable browser alerts to allow Chrome/browser notifications. You will immediately get a confirmation test notification, then automatic checks every 10 minutes notify you when new early/revival/gainer instruments appear, named coin, token or Stock/TradeFi by type, while the app/page is open or installed and running. They cannot be sent when fully closed (no push server).';
   el.textContent=lastNotifyEvent?base+' '+lastNotifyEvent:base;
 }
 async function ensureSwRegistration(){
@@ -362,14 +424,14 @@ async function showBrowserNotification(title,body,tag){
 }
 async function sendTestNotification(){
   const ok=await showBrowserNotification('Crypto Analyzer alerts are working ✅',
-    'Test notification: early dead-coin, revival and top-gainer alerts will appear here in your notification bar. Automatic check every 10 minutes while the app is open/installed.',
+    'Test notification: early quiet-instrument, revival and top-gainer alerts (named Coin / Token / Stock-TradeFi by type) will appear here in your notification bar. Automatic check every 10 minutes while the app is open/installed.',
     'crypto-analyzer-test');
   setNotifyEvent(ok?'Test notification sent at '+new Date().toLocaleTimeString()+' — check your notification bar. If nothing appeared, allow notifications for this site in Chrome site settings and check Android notification settings for Chrome.'
     :'Test notification could not be shown — see the error above.');
   return ok;
 }
 // NOTIFY-SELECT-START (pure logic, no DOM — unit-tested in Node)
-// Decide which coins are NEW in Early / Revival / Top-gainers-top-10 vs the
+// Decide which instruments are NEW in Early / Revival / Top-gainers-top-10 vs the
 // previous check. prevSeen=null means first-ever load: seed silently.
 // Overflow beyond maxAlerts stays unseen so it can notify on the next check.
 function selectNewCoinAlerts(prevSeen,lists,notified,now,maxAlerts){
@@ -394,23 +456,12 @@ function selectNewCoinAlerts(prevSeen,lists,notified,now,maxAlerts){
   return{alerts,nextSeen,seeded:false};
 }
 // NOTIFY-SELECT-END
-function alertText(a){
-  const r=a.row;
-  if(a.category==='early')return{title:`Early activity: ${r.symbol} dead coin waking up`,
-    body:`15m volume ${r.spikeMultiple}× quiet average${r.whaleSize?' · whale-size volume':''} · price move so far ${r.change24h>=0?'+':''}${Number(r.change24h||0).toFixed(2)}% in 24h · Early score ${r.earlyScore}/100. Analysis only, not financial advice.`,
-    tag:'early-'+r.symbol};
-  if(a.category==='revival')return{title:`Revival alert: ${r.symbol} ${r.change24h>=0?'+':''}${Number(r.change24h||0).toFixed(1)}% in 24h`,
-    body:`Volume ${r.volumeMultiple}× prior average · Revival score ${r.revivalScore}/100${r.isNewRecentHigh?' · New recent high':''}. Analysis only, not financial advice.`,
-    tag:'revival-'+r.symbol};
-  return{title:`Top gainer: ${r.symbol} ${r.change24h>=0?'+':''}${Number(r.change24h||0).toFixed(1)}% in 24h`,
-    body:`New in the Top gainers top 10 (gainer #${r.gainRank??'—'})${r.volumeMultiple!=null?' · Volume '+r.volumeMultiple+'× prior average':''}. Analysis only, not financial advice.`,
-    tag:'gainer-'+r.symbol};
-}
+function alertText(a){return assetAlertText(a.category,a.row);}
 async function checkNewCoinAlerts(d){
   let state=null; try{state=JSON.parse(localStorage.getItem('revivalSeenV2')||'null');}catch(e){}
   const now=Date.now();
   // Users of the old broken version already granted permission but have no
-  // seen-list: treat current coins as new so the fixed alerts actually fire.
+  // seen-list: treat current instruments as new so the fixed alerts actually fire.
   const legacyGranted=!state&&('Notification' in window)&&Notification.permission==='granted'
     &&localStorage.getItem('notifyEnabled')==='1';
   const prevSeen=state?state.seen:(legacyGranted?{early:[],revival:[],gainers:[]}:null);
@@ -428,12 +479,12 @@ async function checkNewCoinAlerts(d){
     }
   }else if(!granted&&sel.alerts.length){
     // No permission yet: still record seen so enabling later does not spam
-    // old coins; the confirmation test notification proves delivery.
+    // old instruments; the confirmation test notification proves delivery.
   }
   for(const k of Object.keys(notified))if(now-(notified[k].t||0)>7*24*3600*1000)delete notified[k];
   try{localStorage.setItem('revivalSeenV2',JSON.stringify({seen:sel.nextSeen,notified,lastCheck:now}));}catch(e){}
-  if(sent)setNotifyEvent(sent+' new-coin notification(s) sent at '+new Date(now).toLocaleTimeString()+'.');
-  else if(granted)setNotifyEvent('Last automatic check '+new Date(now).toLocaleTimeString()+': no new early/revival/top-10 gainer coins since the previous check.');
+  if(sent)setNotifyEvent(sent+' new-instrument notification(s) sent at '+new Date(now).toLocaleTimeString()+'.');
+  else if(granted)setNotifyEvent('Last automatic check '+new Date(now).toLocaleTimeString()+': no new early/revival/top-10 gainer instruments since the previous check.');
   return sent;
 }
 async function registerPeriodicSync(){

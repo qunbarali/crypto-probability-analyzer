@@ -127,4 +127,46 @@ assert(takerP.takerBuyingPct===80&&!takerP.isEstimate&&/taker/.test(takerP.metho
 console.log('pressure: EDEN selling',eden.pressure.sellingPct+'% vote',eden.pressure.vote,
   '| strong buying',buyP.buyingPct+'% vote',buyP.vote,
   '| absorption vote',absP.vote,'| divergence selling',divP.sellingPct+'%');
+
+// --- Asset-type naming: coin vs token vs Stock/TradeFi ---
+const {classifyAsset,assetInfo,assetAlertText}=require('../lib/assetType');
+for(const sym of ['NVDA','QCOM','TSLA','SPY','QQQ','AAPL','COIN','MSTR','SOXL','SKHYNIX','OPENAI','WDC','XAU','NVDAB','TSLAX','SPYX'])
+  assert.strictEqual(classifyAsset(sym),'stock',sym+' must be stock/TradeFi');
+for(const sym of ['BTC','ETH','SOL','BNB','XRP','ADA','DOGE','TON'])
+  assert.strictEqual(classifyAsset(sym),'coin',sym+' must be coin');
+for(const sym of ['EDEN','FIGHT','DODO','LINK','UNI','AAVE','PEPE'])
+  assert.strictEqual(classifyAsset(sym),'token',sym+' must be token');
+assert.strictEqual(assetInfo('QCOM').label,'STOCK / TradeFi');
+assert.strictEqual(assetInfo('BTC').noun,'Coin');
+assert.strictEqual(assetInfo('EDEN').noun,'Token');
+// Notification text uses the correct noun for each type, never "coin NVDA".
+const qcomNote=assetAlertText('early',{symbol:'QCOM',spikeMultiple:4.2,whaleSize:true,change24h:2.5,earlyScore:70});
+assert(qcomNote.title.includes('Stock/TradeFi QCOM'),qcomNote.title);
+assert(!/coin QCOM/i.test(qcomNote.title+qcomNote.body));
+assert(assetAlertText('revival',{symbol:'EDEN',change24h:30,volumeMultiple:5,revivalScore:80}).title.includes('Token EDEN'));
+assert(assetAlertText('gainers',{symbol:'BTC',change24h:12,gainRank:3,volumeMultiple:2}).title.includes('Coin BTC'));
+assert(assetAlertText('gainers',{symbol:'NVDA',change24h:9,gainRank:5}).title.includes('Stock/TradeFi NVDA'));
+// Mirrored classifier blocks in both frontends must agree with lib.
+const fs=require('fs');
+for(const file of ['public/app.js','docs/app.js']){
+  const src=fs.readFileSync(require('path').join(__dirname,'..',file),'utf8');
+  const block=src.slice(src.indexOf('// ASSET-TYPE-START'),src.indexOf('// ASSET-TYPE-END'));
+  assert(block.length>500,file+' must contain the asset-type block');
+  const fn=new Function(block+';return{classifyAsset,assetAlertText};')();
+  assert.strictEqual(fn.classifyAsset('QCOM'),'stock',file+' QCOM');
+  assert.strictEqual(fn.classifyAsset('BTC'),'coin',file+' BTC');
+  assert.strictEqual(fn.classifyAsset('EDEN'),'token',file+' EDEN');
+  assert(fn.assetAlertText('early',{symbol:'NVDA',spikeMultiple:3,change24h:1,earlyScore:60})
+    .title.includes('Stock/TradeFi NVDA'),file+' notification noun');
+  assert(src.includes('assetBadge('),file+' must render type badges');
+  assert(!/dead coin/i.test(src),file+' must not say dead coin');
+}
+for(const file of ['public/index.html','docs/index.html']){
+  const html=fs.readFileSync(require('path').join(__dirname,'..',file),'utf8');
+  assert(html.includes('id="coin-type-filter"')&&html.includes('id="revival-type-filter"'),
+    file+' must have type filters');
+  assert(html.includes('All Instruments'),file+' tab renamed');
+}
+console.log('asset types: QCOM/NVDA stock, BTC coin, EDEN token; notification nouns OK');
+
 console.log('smoke tests passed');

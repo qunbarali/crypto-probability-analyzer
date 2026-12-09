@@ -7,12 +7,14 @@ const http=require('http'),fs=require('fs'),path=require('path'),zlib=require('z
 const {analyzeCandles,levelState}=require('./lib/analysis');
 const {revivalCandidates,scoreRevival,revivalLists,REVIVAL_RULES,earlyCandidates,scoreEarly,earlyList,EARLY_RULES}=require('./lib/revival');
 const {deepAnalysis}=require('./lib/deep');
+const {classifyAsset,assetFields}=require('./lib/assetType');
 const PORT=process.env.PORT||3000;
 const GATE='https://api.gateio.ws/api/v4';
-// Non-crypto contracts that can appear in perp listings: stocks, indices, commodities, private companies.
-const DENYLIST=new Set(['NVDA','NVDAB','TSLA','TSLAB','SPY','QQQ','COIN','MSTR','MSTRB','SOXL','SKHYNIX','OPENAI','WDC','AAPL','MSFT','AMZN','GOOGL','GOOG','META','AMD','INTC','NFLX','BABA','XAU','XAG','WTI','BRENT','USOIL','UKOIL','NATGAS','SPX','NDX','DJI','VIX','EUR','GBP','JPY','SOXS','CL','BZ','MU','EWY','SPCX','SKHY','SNDK','DRAM','ITA','MRVL','HOOD','TQQQ','TQQQX','SQQQ','PLTR','AVGO','ORCL','SMCI']);
+// Stock/TradeFi contracts (NVDA, QCOM, SPY, XAU…) stay listed but are
+// classified and named as Stock/TradeFi, never as coins (lib/assetType.js).
+// Only stablecoins and leveraged tokens are filtered out.
 const STABLES=new Set(['USDC','FDUSD','DAI','TUSD','USDP','PYUSD','USDD','FRAX','LUSD','GUSD','BUSD','USD1','USDE']);
-const isDenied=sym=>DENYLIST.has(sym)||STABLES.has(sym)||/(3L|3S|5L|5S)$/.test(sym);
+const isFiltered=sym=>STABLES.has(sym)||/(2L|2S|3L|3S|5L|5S)$/.test(sym)||(sym.length>4&&/(UP|DOWN)$/.test(sym));
 async function getJSON(url,timeoutMs=10000){
   let lastErr;
   for(let attempt=0;attempt<2;attempt++){
@@ -42,17 +44,17 @@ async function cached(key,ttl,fn){
 
 async function perpTickers(){return cached('perp',60000,async()=>{
   const rows=await getJSON(`${GATE}/futures/usdt/tickers`);const out={};
-  for(const r of rows){const sym=r.contract.replace(/_USDT$/,'');if(isDenied(sym))continue;
-    out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.volume_24h_quote,coinVolume:+r.volume_24h_base,funding:+r.funding_rate,perp:true};}
+  for(const r of rows){const sym=r.contract.replace(/_USDT$/,'');if(isFiltered(sym))continue;
+    out[sym]={symbol:sym,...assetFields(sym),price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.volume_24h_quote,coinVolume:+r.volume_24h_base,funding:+r.funding_rate,perp:true};}
   return out;});}
 async function spotTickers(){return cached('spot',60000,async()=>{
   try{const rows=await getJSON('https://data-api.binance.vision/api/v3/ticker/24hr');const out={};
-    for(const r of rows){if(!r.symbol.endsWith('USDT'))continue;const sym=r.symbol.slice(0,-4);if(isDenied(sym))continue;
-      out[sym]={symbol:sym,price:+r.lastPrice,change24h:+r.priceChangePercent,high24h:+r.highPrice||null,low24h:+r.lowPrice||null,usdtVolume:+r.quoteVolume,coinVolume:+r.volume,spot:true,spotSource:'Binance'};}
+    for(const r of rows){if(!r.symbol.endsWith('USDT'))continue;const sym=r.symbol.slice(0,-4);if(isFiltered(sym))continue;
+      out[sym]={symbol:sym,...assetFields(sym),price:+r.lastPrice,change24h:+r.priceChangePercent,high24h:+r.highPrice||null,low24h:+r.lowPrice||null,usdtVolume:+r.quoteVolume,coinVolume:+r.volume,spot:true,spotSource:'Binance'};}
     if(Object.keys(out).length>50)return out;throw new Error('empty');
   }catch(e){const rows=await getJSON(`${GATE}/spot/tickers`);const out={};
-    for(const r of rows){if(!r.currency_pair.endsWith('_USDT'))continue;const sym=r.currency_pair.slice(0,-5);if(isDenied(sym))continue;
-      out[sym]={symbol:sym,price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.quote_volume,coinVolume:+r.base_volume,spot:true,spotSource:'Gate.io (Binance unreachable from this region)'};}
+    for(const r of rows){if(!r.currency_pair.endsWith('_USDT'))continue;const sym=r.currency_pair.slice(0,-5);if(isFiltered(sym))continue;
+      out[sym]={symbol:sym,...assetFields(sym),price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.quote_volume,coinVolume:+r.base_volume,spot:true,spotSource:'Gate.io (Binance unreachable from this region)'};}
     return out;}});}
 async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spotTickers()]);const map={};
   for(const s of Object.values(spot))map[s.symbol]={...s};
@@ -65,7 +67,7 @@ async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spo
 
 function marketContext(coins){
   if(!coins||!coins.length)return null;
-  const top=coins.slice(0,50).filter(c=>c.change24h!=null);
+  const top=coins.filter(c=>classifyAsset(c.symbol)!=='stock').slice(0,50).filter(c=>c.change24h!=null);
   const btc=coins.find(c=>c.symbol==='BTC');
   const breadthPct=top.length?top.filter(c=>c.change24h>0).length/top.length*100:null;
   const sorted=top.map(c=>c.change24h).sort((a,b)=>a-b);
@@ -73,7 +75,7 @@ function marketContext(coins){
   const regime=(btc&&btc.change24h<=-3)||(breadthPct!=null&&breadthPct<35)?'risk-off / market falling'
     :(btc&&btc.change24h>=3)||(breadthPct!=null&&breadthPct>65)?'risk-on / market rising':'mixed / sideways market';
   return{btcChange24h:btc?btc.change24h:null,breadthPct,medianChange24h,regime,
-    basis:'BTC 24h move + share of top-50 coins by volume up in 24h (live ticker breadth)'};
+    basis:'BTC 24h move + share of top-50 crypto instruments (coins/tokens, stocks excluded) by volume up in 24h (live ticker breadth)'};
 }
 async function candles(symbol,interval,limit=200){
   if(!/^[A-Z0-9]{1,20}$/.test(symbol))throw new Error('Invalid symbol');
@@ -136,7 +138,7 @@ async function analyze(symbol,tf='4h'){
     basis:'15m (60%) + 1h (40%) bullish % — next-move read, includes exhaustion guardrail'};
   if(trendBullish!=null)result.trend={bullish:trendBullish,bearish:100-trendBullish,
     basis:'4h (55%) + 1d (45%) bullish % — lagging trend read'};
-  return{symbol,timeframe:tf,source:main.source,meta,market,...result,timeframes,
+  return{symbol,...assetFields(symbol),timeframe:tf,source:main.source,meta,market,...result,timeframes,
     pressureByTimeframe:Object.fromEntries(Object.entries(timeframes).map(([t,v])=>[t,v.pressure||null])),
     takerPressure:taker,
     disclaimer:'Indicator-based estimate only. Analysis only, demo trading only, not financial advice.'};
@@ -153,19 +155,19 @@ async function marketScan(){const pool=await scanPool(36);
     const reasons=[...(r.reversalRisk.triggered?[r.reversalRisk.message]:[]),
       ...(r.pressure&&r.pressure.dominant!=='balanced'?[r.pressure.verdict]:[]),
       ...r.signals.filter(s=>Math.abs(s.vote)>=0.5&&!/Buying vs selling/.test(s.name)).slice(0,4).map(s=>s.detail)];
-    return{symbol:c.symbol,price:c.price,change24h:c.change24h,usdtVolume:c.usdtVolume,coinVolume:c.coinVolume,
+    return{symbol:c.symbol,...assetFields(c.symbol),price:c.price,change24h:c.change24h,usdtVolume:c.usdtVolume,coinVolume:c.coinVolume,
       funding:c.funding,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,reasons,
       reversalRisk:r.reversalRisk,shortTerm:r.shortTerm,trend:r.trend,pressure:r.pressure};});
   const buying=rows.filter(r=>r.bullish>=58&&!r.reversalRisk.triggered&&!(r.pressure&&r.pressure.sellingPct>=58)).sort((a,b)=>b.bullish-a.bullish).slice(0,15);
   const selling=rows.filter(r=>r.bearish>=58||r.rsi>=72||(r.funding!==null&&r.funding>0.0005)||r.reversalRisk.triggered||(r.pressure&&r.pressure.sellingPct>=65)).sort((a,b)=>b.bearish-a.bearish).slice(0,15);
-  return{buying,selling,scanned:rows.length,note:'Live 4h scan of most-traded coins and biggest movers, with top-gainer exhaustion guardrail (coins falling from their high on distribution volume are excluded from Buying and shown under Selling pressure). Estimates only, not financial advice.'};}
+  return{buying,selling,scanned:rows.length,note:'Live 4h scan of most-traded instruments (coins, tokens and Stock/TradeFi contracts, each badged by type) and biggest movers, with top-gainer exhaustion guardrail (instruments falling from their high on distribution volume are excluded from Buying and shown under Selling pressure). Estimates only, not financial advice.'};}
 async function levelWatch(watchSymbols=[]){const pool=await scanPool(36);
   if(watchSymbols.length){const coins=await allCoins();
     for(const sym of watchSymbols)if(!pool.some(c=>c.symbol===sym)){const c=coins.find(x=>x.symbol===sym);if(c)pool.push(c);}}
   const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',200);
     const st=levelState(d.candles);if(!st||!st.states.length)return null;
     const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h});
-    return{symbol:c.symbol,price:st.price,reversalRisk:r.reversalRisk,change24h:c.change24h,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,funding:c.funding,
+    return{symbol:c.symbol,...assetFields(c.symbol),price:st.price,reversalRisk:r.reversalRisk,change24h:c.change24h,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,funding:c.funding,
       states:st.states.map(s=>({kind:s.kind,levelPrice:s.level.price,levelType:s.level.type,touches:s.level.touches,
         distanceAtr:+s.distanceAtr.toFixed(2),volumeMultiple:+s.volMult.toFixed(2),volumeConfirmed:s.volumeConfirmed}))};});
   const groups={justBroke:[],retesting:[],nearLevel:[]};
@@ -189,10 +191,12 @@ async function revivalScan(){const coins=await allCoins();
       return r?{...r,source:d.source}:null;})]);
   const early=earlyList(earlyRows);
   const {revival,topGainers}=revivalLists(rows,coins);
+  const listedStocks=coins.filter(c=>classifyAsset(c.symbol)==='stock').length;
   return{early,revival,topGainers,scanned:rows.length,earlyScanned:earlyRows.length,
     candidates:pool.length,earlyCandidates:earlySel.pool.length,listed:coins.length,
+    listedCrypto:coins.length-listedStocks,listedStocks,
     rules:EARLY_RULES+' '+REVIVAL_RULES,earlyRules:EARLY_RULES,
-    note:'Live scan of Binance spot (public data API, Gate.io spot fallback) plus Gate.io USDT perpetuals. Early detection runs automatically every 10 minutes while the app/page is open (first check on page load). Estimates only, not financial advice. Browser notifications work while the app/page is open or installed and running; there is no push server for fully-closed alerts.'};}
+    note:'Live scan of Binance spot (public data API, Gate.io spot fallback) plus Gate.io USDT perpetuals. Coins, tokens and Stock/TradeFi contracts are each named and badged by type; use the type filter to show crypto only or stocks only. Early detection runs automatically every 10 minutes while the app/page is open (first check on page load). Estimates only, not financial advice. Browser notifications work while the app/page is open or installed and running; there is no push server for fully-closed alerts.'};}
 
 
 async function fundamentals(symbol){
@@ -245,8 +249,8 @@ async function marketGlobal(symbol){
 }
 async function resolveSymbol(raw){
   const q=String(raw||'BTC').trim().toUpperCase().replace(/\s+/g,' ').replace(/USDT$/,'').trim().replace(/[^A-Z0-9 ]/g,'').trim();
-  if(!q||q.length>30){const e=new Error('Enter a valid coin symbol or name, e.g. BTC or bitcoin.');e.status=400;throw e;}
-  if(isDenied(q)){const e=new Error(`"${q}" is filtered out (stablecoin, leveraged token, or non-crypto stock/index/commodity contract), not analyzed as a coin.`);e.status=400;throw e;}
+  if(!q||q.length>30){const e=new Error('Enter a valid instrument symbol or name, e.g. BTC, bitcoin, EDEN or NVDA.');e.status=400;throw e;}
+  if(isFiltered(q)){const e=new Error(`"${q}" is filtered out (stablecoin or leveraged token) and is not analyzed.`);e.status=400;throw e;}
   const coins=await allCoins().catch(()=>[]);
   const exact=coins.find(c=>c.symbol===q);
   if(exact)return{symbol:q,coins};
@@ -256,7 +260,7 @@ async function resolveSymbol(raw){
       if(coins.some(x=>x.symbol===sym))return{symbol:sym,coins,resolvedFrom:q};}
   }catch(e){}
   const needle=q.replace(/ /g,'');const suggestions=needle?coins.filter(c=>c.symbol.includes(needle)).slice(0,8).map(c=>c.symbol):[];
-  const err=new Error(`Coin "${q}" not found in Binance/Gate.io USDT listings.`+(suggestions.length?` Did you mean: ${suggestions.join(', ')}?`:''));
+  const err=new Error(`Instrument "${q}" not found in Binance/Gate.io USDT listings.`+(suggestions.length?` Did you mean: ${suggestions.join(', ')}?`:''));
   err.status=404;err.suggestions=suggestions;throw err;
 }
 async function deep(rawSymbol){
@@ -283,7 +287,7 @@ async function deep(rawSymbol){
     hourly:hourly?hourly.candles:null,candles15m:candles15m?candles15m.candles:null,
     btcDaily:btcDaily?btcDaily.candles:daily.candles,market,marketGlobal:global,
     timeframes,fundamentals:fund,openInterest:oi,takerPressure:taker,now:new Date()});
-  return{...result,source:main.source,resolvedFrom:resolvedFrom||null};
+  return{...result,...assetFields(symbol),source:main.source,resolvedFrom:resolvedFrom||null};
 }
 
 const MIME={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.webmanifest':'application/manifest+json','.json':'application/json','.svg':'image/svg+xml'};
@@ -301,7 +305,8 @@ const server=http.createServer(async(req,res)=>{
   const json=(code,obj)=>send(code,'application/json',JSON.stringify(obj));
   if(req.method!=='GET'&&req.method!=='HEAD')return json(405,{error:'method not allowed'});
   try{
-    if(url.pathname==='/api/coins')return json(200,{coins:await allCoins(),note:'Binance spot USDT pairs (Gate.io spot fallback where Binance is unreachable) plus USDT perpetuals mirrored via Gate.io. Stock/index/commodity contracts filtered by denylist — a few can still slip through.'});
+    if(url.pathname==='/api/coins'){const coins=await allCoins();const counts={coin:0,token:0,stock:0};for(const c of coins)counts[classifyAsset(c.symbol)]++;
+      return json(200,{coins,counts,note:'Binance spot USDT pairs (Gate.io spot fallback where Binance is unreachable) plus USDT perpetuals mirrored via Gate.io. Every instrument is classified and badged as COIN, TOKEN or STOCK / TradeFi (best-effort from symbol lists) — stocks are never called coins. Stablecoins and leveraged tokens are filtered out.'});}
     if(url.pathname==='/api/analyze'){const {symbol:sym}=await resolveSymbol(url.searchParams.get('symbol')||'BTC');
       const tf=['15m','1h','4h','1d'].includes(url.searchParams.get('tf'))?url.searchParams.get('tf'):'4h';
       return json(200,await analyze(sym,tf));}
