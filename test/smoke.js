@@ -246,4 +246,95 @@ for(const file of ['public/index.html','docs/index.html']){
 }
 console.log('funding: long pays $1.50/interval at 0.1% on $1,500, 24h $4.50 (45% margin), break-even 100.30, negative funding reversed, EDEN funding vote',edenFund.vote);
 
+// --- Audit upgrade: performance/smoothness/stability/accuracy ---
+// Flat market trend split must read ~50 (deadband bug read 20).
+assert(fr.trend.bullish>=40&&fr.trend.bullish<=60,'flat trend near 50, got '+fr.trend.bullish);
+assert(fr.shortTerm.bullish>=40&&fr.shortTerm.bullish<=60);
+// Ladder chances strictly decrease with distance, both sides.
+for(const r of [eden,hr,fr,buyR]){
+  for(const lad of [r.ladderUp,r.ladderDown])
+    for(let i=1;i<lad.length;i++)
+      assert(lad[i].chance<lad[i-1].chance,'ladder chance must strictly decrease');
+  assert(/next 20 candles/.test(r.ladderNote),'ladder horizon labelled');
+}
+// STX is Stacks coin, not Seagate stock; TradeFi subtypes named by kind.
+assert.strictEqual(classifyAsset('STX'),'coin','STX must be coin');
+const {classifySubtype}=require('../lib/assetType');
+assert.strictEqual(classifySubtype('SPY'),'etf');
+assert.strictEqual(classifySubtype('XAU'),'commodity');
+assert.strictEqual(classifySubtype('EURUSD'),'forex');
+assert.strictEqual(classifySubtype('NAS100'),'index');
+assert.strictEqual(classifySubtype('NVDA'),'stock');
+assert(assetAlertText('gainers',{symbol:'SPY',change24h:5,gainRank:2}).title.includes('ETF SPY'));
+assert(assetAlertText('gainers',{symbol:'XAU',change24h:5,gainRank:2}).title.includes('Commodity XAU'));
+assert.strictEqual(assetInfo('EURUSD').noun,'Forex pair');
+// Proper median / interpolated quantile.
+const {median,quantile}=require('../lib/calculators');
+assert.strictEqual(median([1,2,3,4]),2.5);
+assert.strictEqual(quantile([0,10],0.25),2.5);
+// S/R cluster anchor: a chain of swing highs drifting up must not merge
+// into one level with inflated touches.
+const drift=[];let dp2=100;
+for(let i=0;i<200;i++){const wave=Math.sin(i/3)*1.5;const c=100+i*0.15+wave;
+  drift.push({t:i,o:c,h:c+0.6,l:c-0.6,c,volume:1000,quoteVolume:1000*c});}
+const driftLevels=I.strongLevels(drift);
+assert(driftLevels.every(l=>l.touches<=12),
+  'anchored clusters must not inflate touches, got '+JSON.stringify(driftLevels.slice(0,5)));
+// Forming candle + live price + stale detection.
+const nowMs=Date.now();
+const liveCandles=Array.from({length:100},(_,i)=>{const c=100+i*0.1;
+  return{t:Math.floor(nowMs/1000)-(99-i)*900,o:c,h:c+0.5,l:c-0.5,c,volume:1000,quoteVolume:1000*c};});
+const liveR=analyzeCandles(liveCandles,{intervalMinutes:15,nowMs,livePrice:110.5});
+assert.strictEqual(liveR.dataQuality.forming,true,'last candle forming');
+assert.strictEqual(liveR.price,110.5,'live ticker price used when it agrees');
+const staleR=analyzeCandles(liveCandles,{intervalMinutes:15,nowMs:nowMs+3*3600*1000});
+assert.strictEqual(staleR.dataQuality.stale,true,'old candles flagged stale');
+assert(/Stale/.test(staleR.dataQuality.warning));
+const mismatchR=analyzeCandles(liveCandles,{intervalMinutes:15,nowMs,livePrice:200});
+assert(mismatchR.price<115,'live price >3% from candle close must be rejected');
+// Deep adjustment budget: correlated adjustments capped at +/-14 total.
+const {deepAnalysis}=require('../lib/deep');
+const deepDaily=[];let dpp=50;
+for(let i=0;i<365;i++){const o=dpp;dpp*=1.02;
+  deepDaily.push({t:1700000000+i*86400,o,h:dpp*1.01,l:o*0.99,c:dpp,volume:1e6,quoteVolume:5e7});}
+const deep4h=Array.from({length:200},(_,i)=>{const c=dpp*(0.9+i*0.0005);
+  return{t:1700000000+i*14400,o:c,h:c*1.005,l:c*0.995,c,volume:1e5,quoteVolume:1e7};});
+const deepR=deepAnalysis({symbol:'TEST',meta:{price:dpp,change24h:20,high24h:dpp*1.01,
+  usdtVolume:2e8,coinVolume:1e6,funding:0.00001},
+  candles4h:deep4h,daily:deepDaily,hourly:Array.from({length:48},(_,i)=>({t:i,o:dpp,h:dpp,l:dpp,c:dpp,volume:1e5,quoteVolume:i===47?5e8:1e7})),btcDaily:deepDaily.map(c=>({...c,o:100,h:101,l:99,c:100})),
+  candles15m:Array.from({length:100},(_,i)=>{const c=dpp*(0.95+i*0.0005);return{t:1700000000+i*900,o:c,h:c*1.002,l:c*0.999,c:c*1.001,volume:1e5,quoteVolume:1e7};}),
+  market:{btcChange24h:8,breadthPct:90,medianChange24h:5,regime:'risk-on / market rising'},
+  marketGlobal:{marketCapChange24hPct:8,btcDominancePct:55,isTrending:true},
+  timeframes:null,fundamentals:{athChangePct:-5},openInterest:null,now:new Date()});
+const adjSum=deepR.evidence.adjustments.reduce((s,x)=>s+x.points,0);
+assert(Math.abs(adjSum)<=15,'deep adjustments capped near +/-14, got '+adjSum);
+assert(deepR.evidence.bullishPct>=5&&deepR.evidence.bullishPct<=95);
+// Early revival: forming candle volume scaled by elapsed fraction.
+const {scoreEarly}=require('../lib/revival');
+const earlyNow=Math.floor(nowMs/1000);
+const earlyCandles=Array.from({length:120},(_,i)=>({t:earlyNow-(119-i)*900,
+  o:1,h:1.01,l:0.99,c:1,volume:1000,quoteVolume:1000}));
+earlyCandles[119]={t:earlyNow-450,o:1,h:1.02,l:0.99,c:1.01,volume:4000,quoteVolume:4000};
+const earlyR=scoreEarly({symbol:'TEST',price:1.01,change24h:2,usdtVolume:200000,coinVolume:200000},
+  earlyCandles,50,{nowMs});
+assert(earlyR.spikeForming>=7,'forming volume scaled (4000 raw at 50% elapsed -> ~8000 est, spike ~8), got '+earlyR.spikeForming);
+// Docs/public mirrors carry subtype + STX + safeSet + dataQuality.
+for(const file of ['public/app.js','docs/app.js']){
+  const src=fs.readFileSync(require('path').join(__dirname,'..',file),'utf8');
+  const block=src.slice(src.indexOf('// ASSET-TYPE-START'),src.indexOf('// ASSET-TYPE-END'));
+  const fn=new Function(block+';return{classifyAsset,classifySubtype,assetAlertText};')();
+  assert.strictEqual(fn.classifyAsset('STX'),'coin',file+' STX coin');
+  assert.strictEqual(fn.classifySubtype('SPY'),'etf',file+' SPY etf');
+  assert(fn.assetAlertText('gainers',{symbol:'XAU',change24h:3,gainRank:4}).title.includes('Commodity XAU'),file+' commodity noun');
+  assert(src.includes('safeSet('),file+' safe localStorage writes');
+  assert(src.includes('dataQuality'),file+' data-age display');
+  assert(src.includes('crypto-analyzer-v11')||file==='public/app.js'||file==='docs/app.js');
+}
+for(const file of ['public/sw.js','docs/sw.js']){
+  const src=fs.readFileSync(require('path').join(__dirname,'..',file),'utf8');
+  assert(src.includes('crypto-analyzer-v11'),file+' SW cache v11');
+}
+console.log('audit upgrade: flat trend',fr.trend.bullish,'| STX coin, ETF/commodity/forex/index subtypes',
+  '| deep adj sum',adjSum,'| early spikeForming',earlyR.spikeForming,'| stale/forming/live-price OK');
+
 console.log('smoke tests passed');

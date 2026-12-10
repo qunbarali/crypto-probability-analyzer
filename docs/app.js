@@ -20,7 +20,7 @@ function ichimoku(candles){const mid=(n)=>{const s=candles.slice(-n);return (Mat
 function divergence(candles){const c=candles.map(x=>x.c);const rNow=rsi(c),rPrev=rsi(c.slice(0,-10));const pNow=last(c),pPrev=c[c.length-11]||pNow;if(pNow<pPrev&&rNow>rPrev+3)return'bullish';if(pNow>pPrev&&rNow<rPrev-3)return'bearish';return'none';}
 function candlePattern(candles){const c=last(candles),p=candles[candles.length-2];if(!p)return'none';const body=Math.abs(c.c-c.o),range=c.h-c.l||1e-12;const upper=c.h-Math.max(c.c,c.o),lower=Math.min(c.c,c.o)-c.l;if(body/range<0.1)return'doji';if(c.c>c.o&&p.c<p.o&&c.c>=p.o&&c.o<=p.c)return'bullish engulfing';if(c.c<c.o&&p.c>p.o&&c.c<=p.o&&c.o>=p.c)return'bearish engulfing';if(lower>2*body&&upper<body)return'hammer';if(upper>2*body&&lower<body)return'shooting star';return'none';}
 // Strong S/R: swing highs/lows clustered within 0.5 ATR, touches >= 2
-function strongLevels(candles){const a=atr(candles)||last(candles).c*0.01;const pts=[];for(let i=2;i<candles.length-2;i++){const c=candles[i];if(c.h>=candles[i-1].h&&c.h>=candles[i+1].h&&c.h>=candles[i-2].h&&c.h>=candles[i+2].h)pts.push({price:c.h,type:'resistance',i});if(c.l<=candles[i-1].l&&c.l<=candles[i+1].l&&c.l<=candles[i-2].l&&c.l<=candles[i+2].l)pts.push({price:c.l,type:'support',i});}const clusters=[];for(const pt of pts){const cl=clusters.find(x=>x.type===pt.type&&Math.abs(x.price-pt.price)<=0.5*a);if(cl){if(pt.i-cl.lastI>=3){cl.touches++;cl.lastI=pt.i;cl.price=(cl.price*(cl.touches-1)+pt.price)/cl.touches;}}else clusters.push({price:pt.price,type:pt.type,touches:1,lastI:pt.i});}return clusters.filter(x=>x.touches>=2).map(({price,type,touches})=>({price,type,touches})).sort((x,y)=>x.price-y.price);}
+function strongLevels(candles){const a=atr(candles)||last(candles).c*0.01;const pts=[];for(let i=2;i<candles.length-2;i++){const c=candles[i];if(c.h>=candles[i-1].h&&c.h>=candles[i+1].h&&c.h>=candles[i-2].h&&c.h>=candles[i+2].h)pts.push({price:c.h,type:'resistance',i});if(c.l<=candles[i-1].l&&c.l<=candles[i+1].l&&c.l<=candles[i-2].l&&c.l<=candles[i+2].l)pts.push({price:c.l,type:'support',i});}const clusters=[];for(const pt of pts){const cl=clusters.find(x=>x.type===pt.type&&Math.abs(x.anchor-pt.price)<=0.5*a);if(cl){if(pt.i-cl.lastI>=3){cl.touches++;cl.lastI=pt.i;cl.price=(cl.price*(cl.touches-1)+pt.price)/cl.touches;}}else clusters.push({price:pt.price,anchor:pt.price,type:pt.type,touches:1,lastI:pt.i});}return clusters.filter(x=>x.touches>=2).map(({price,type,touches})=>({price,type,touches})).sort((x,y)=>x.price-y.price);}
 const I={avg,emaSeries,last,rsi,atr,macd,bollinger,stochastic,adx,vwap,obv,ichimoku,divergence,candlePattern,strongLevels};
 
 // ---- Buying vs selling pressure (ported from lib/pressure.js) ----
@@ -289,7 +289,35 @@ function fundingAssessment(funding,opts={}){
 function analyzeCandles(candles,opts={}){
   candles=(candles||[]).filter(c=>c&&isFinite(c.c)&&c.c>0&&isFinite(c.h)&&isFinite(c.l));
   if(candles.length<30)throw new Error('Not enough candle history for this instrument/timeframe ('+candles.length+' candles).');
-  const closes=candles.map(c=>c.c),price=I.last(closes),a=I.atr(candles)||price*0.01;
+  const intervalSec=(opts.intervalMinutes||0)*60;
+  const lastT=candles[candles.length-1].t;
+  const nowSec=(opts.nowMs||Date.now())/1000;
+  let forming=false,stale=false,ageSec=null,elapsedFrac=null;
+  if(intervalSec>0&&isFinite(lastT)&&lastT>1e9){
+    ageSec=Math.max(0,Math.round(nowSec-lastT));
+    forming=ageSec<intervalSec;
+    stale=ageSec>intervalSec*2.5;
+    elapsedFrac=clamp(ageSec/intervalSec,0,1);
+    if(forming&&elapsedFrac>=0.15&&elapsedFrac<0.95){
+      const scale=Math.min(1/elapsedFrac,4);
+      candles=[...candles.slice(0,-1),{...candles[candles.length-1],
+        volume:(candles[candles.length-1].volume||0)*scale,
+        quoteVolume:(candles[candles.length-1].quoteVolume||0)*scale,
+        volumeScaledEstimate:true}];
+    }
+  }
+  const closes=candles.map(c=>c.c);
+  const candleClose=I.last(closes);
+  const livePrice=(opts.livePrice>0&&Math.abs(opts.livePrice/candleClose-1)<=0.03)
+    ?opts.livePrice:null;
+  const price=livePrice||candleClose,a=I.atr(candles)||price*0.01;
+  const dataQuality={lastCandleStart:isFinite(lastT)&&lastT>1e9?new Date(lastT*1000).toISOString():null,
+    ageSeconds:ageSec,forming,stale,
+    formingElapsedPct:elapsedFrac!=null?Math.round(elapsedFrac*100):null,
+    priceSource:livePrice?'live ticker (agrees with last candle close)':'last candle close',
+    warning:stale?'Stale candle data: last candle started '+Math.round(ageSec/60)+' min ago — treat this read as old, not realtime.'
+      :forming?'Latest candle is still forming ('+Math.round(elapsedFrac*100)+'% elapsed); its volume is scaled to a full-candle estimate for pressure/flow signals.'
+      :null};
   const ema7=I.last(I.emaSeries(closes,7)),ema25=I.last(I.emaSeries(closes,25)),ema99=I.last(I.emaSeries(closes,99));
   const r=I.rsi(closes),m=I.macd(closes),bb=I.bollinger(closes),st=I.stochastic(candles),ad=I.adx(candles);
   const vw=I.vwap(candles),ob=I.obv(candles),ich=I.ichimoku(candles),div=I.divergence(candles),pat=I.candlePattern(candles);
@@ -355,8 +383,12 @@ function analyzeCandles(candles,opts={}){
     for(const v of opts.mtf){const weight=w[v.tf]||1;num+=((v.bullish-50)/50)*weight;den+=weight;}
     add('Multi-timeframe agreement',den?num/den:0,2,
       opts.mtf.map(v=>v.tf+' '+v.bullish+'% bullish').join(' · ')+' (15m/1h weighted most)');}
-  const wsum=S.reduce((s,x)=>s+x.weight,0),score=S.reduce((s,x)=>s+x.vote*x.weight,0)/wsum;
-  for(const x of S)x.points=+(x.vote*x.weight/wsum*45).toFixed(1); // explained points in factor table
+  const wsum=S.reduce((s,x)=>s+x.weight,0);
+  const rawScore=S.reduce((s,x)=>s+x.vote*x.weight,0)/wsum;
+  const disagreement=S.reduce((s,x)=>s+x.weight*Math.abs(x.vote-rawScore),0)/wsum;
+  const shrink=(1-0.2*clamp(disagreement,0,1))*(stale?0.7:1);
+  const score=rawScore*shrink;
+  for(const x of S)x.points=+(x.vote*x.weight/wsum*45*shrink).toFixed(1); // explained points in factor table
   const bullishBeforeGuardrail=Math.round(clamp(50+score*45,5,95));
   // Guardrail penalty + hard cap on top of signal scoring.
   let bullish=bullishBeforeGuardrail;
@@ -376,15 +408,17 @@ function analyzeCandles(candles,opts={}){
     +(pressure?pressure.vote*10:clamp(rev.signedVolumeFlowPct/80,-1,1)*8)
     +(near(price,ema7)?0:price>ema7?5:-5)+(rev.triggered?-8:0),5,95));
   const trendBullish=Math.round(clamp(50
-    +((ema7>ema25?8:-8)+(price>ema99?8:-8))
-    +clamp(mom/20,-1,1)*12+(ad.plusDI>ad.minusDI?8:-8)
-    +(m.hist>0?6:-6),5,95));
+    +((near(ema7,ema25)?0:ema7>ema25?8:-8)+(near(price,ema99)?0:price>ema99?8:-8))
+    +clamp(mom/20,-1,1)*12+(Math.abs(ad.plusDI-ad.minusDI)<1?0:ad.plusDI>ad.minusDI?8:-8)
+    +(Math.abs(m.hist)<=price*0.0001?0:m.hist>0?6:-6),5,95));
   // Probability ladder: strong levels first, filled with ATR steps; chance decays with distance, tilted by score
   function ladder(dir){const out=[];const lv=levels.filter(l=>(dir>0?l.price>price:l.price<price)&&Math.abs(l.price-price)<=6*a).sort((x,y)=>dir>0?x.price-y.price:y.price-x.price);
     for(const l of lv.slice(0,4))out.push({price:l.price,touches:l.touches});
     let step=1;while(out.length<4&&step<40){const p=price+dir*a*step*1.5;if(p>0&&!out.some(o=>Math.abs(o.price-p)<0.4*a))out.push({price:p,touches:0});step++;}
     out.sort((x,y)=>dir>0?x.price-y.price:y.price-x.price);
-    return out.slice(0,4).map(o=>{const dist=Math.abs(o.price-price)/a;const base=88*Math.exp(-0.45*dist);const tilt=1+dir*finalScore*0.35;return{price:o.price,touches:o.touches,chance:Math.round(clamp(base*tilt,3,95))};});}
+    const rows=out.slice(0,4).map(o=>{const dist=Math.abs(o.price-price)/a;const base=88*Math.exp(-0.45*dist);const tilt=1+dir*finalScore*0.35;return{price:o.price,touches:o.touches,chance:Math.round(clamp(base*tilt,3,90))};});
+    for(let i=1;i<rows.length;i++)rows[i].chance=Math.min(rows[i].chance,rows[i-1].chance-1);
+    return rows;}
   return{price,bullish,bearish:100-bullish,score:finalScore,atr:a,rsi:r,adx:ad.adx,stochK:st.k,vwapDistPct:((price-vw)/vw)*100,
     ema7,ema25,ema99,funding,fundingInfo,volTrendPct:volTrend,signals:S,levels,
     reversalRisk:rev,pressure,
@@ -398,7 +432,9 @@ function analyzeCandles(candles,opts={}){
       basis:'Last 1/3 candles, signed volume flow, price vs EMA7 and exhaustion guardrail on this timeframe'},
     trend:{bullish:trendBullish,bearish:100-trendBullish,
       basis:'EMA25/99 structure, 10-candle momentum, ADX direction and MACD (lagging)'},
-    nearestSupport:sup||null,nearestResistance:res||null,ladderUp:ladder(1),ladderDown:ladder(-1)};
+    nearestSupport:sup||null,nearestResistance:res||null,ladderUp:ladder(1),ladderDown:ladder(-1),
+    ladderNote:'Chance = estimated probability of price touching that level within roughly the next 20 candles on this timeframe, decaying with ATR distance and tilted by the score. Up and down chances can both be high in a volatile market (both sides can be touched in sequence) — they are reach estimates, not mutually exclusive outcomes.',
+    dataQuality,signalAgreementPct:Math.round((1-clamp(disagreement,0,1))*100)};
 }
 // Level Watch state for one coin on closed 4h candles
 function levelState(candles){
@@ -434,7 +470,7 @@ const GATE='https://api.gateio.ws/api/v4';
 // Stock/TradeFi contracts stay listed, classified/named by type (never as coins).
 // ASSET-TYPE-START (pure logic, no DOM — unit-tested in Node; mirrored in
 // public/app.js and docs/app.js, keep the three copies in sync)
-const STOCK_TRADEFI=new Set(('NVDA QCOM TSLA AAPL MSFT AMZN GOOGL GOOG META AMD INTC NFLX BABA AVGO ORCL SMCI PLTR HOOD COIN MSTR MRVL CRWD PANW SNOW SHOP PYPL UBER ABNB BKNG MAR HLT DAL UAL AAL LUV FDX UPS CAT HON MMM LMT RTX NOC GD CRM ADBE CSCO ACN IBM TXN AMAT LRCX KLAC ASML ADI NXPI MCHP CDNS SNPS INTU FTNT ZS DDOG TEAM WDAY RBLX DKNG MARA RIOT CLSK HUT BITF TSM SAP NVO AZN SHEL BP SONY MU WDC STX SKHYNIX SKHY SNDK SPCX OPENAI ANTHROPIC ARM SQ JPM BAC WFC GS BLK SCHW AXP UNH JNJ LLY ABBV MRK PFE TMO ABT DHR BMY AMGN GILD CVS MDT HD LOW COST WMT TGT MCD SBUX NKE DIS PEP PG PM MO XOM CVX COP SLB EOG JD PDD BIDU NIO XPEV RIVN LCID SPY QQQ DIA IWM VOO VTI VEA VWO GLD SLV USO UNG TLT IEF LQD HYG XLF XLK XLE XLV XLI XLY XLP XLU XLB XLRE SOXL SOXS TQQQ SQQQ UPRO SPXU UVXY VIXY ARKK EWY EEM EFA ITA DRAM SPX NDX DJI VIX XAU XAG XPT XPD WTI BRENT USOIL UKOIL NATGAS CL BZ EUR GBP JPY AUD CAD CHF NZD SAMSUNG CRCL NBIS SNXX RKLB KORU AXTI AAOI DELL CBRS CRWV IREN GLW COHR FRHC BMNR ASTS MRNA DJT USAR LITE TENCENT XIAOMI HYUNDAI ZHONGJI MINIMAX UNITREE NAS100 SPX500 AUS200 US2000 JPN225 SOFTBANK LENOVO MEITUAN MOUTAI KIOXIA POPMART KUAISHOU DANGOTE NEURALINK ANDURIL KALSHI POLYMARKET GBPUSD EURUSD USDBRL HSCHKD BEIGENE SAMSUNGEM LGELECTRONICS CAMBRICON FUTUON EOPTOLINK ACCELINK SKSQUARE LUXSHARE SUNGROW WUXIBIO WUXIAPPTEC MONTAGE UBTECH WINBOND').split(' '));
+const STOCK_TRADEFI=new Set(('NVDA QCOM TSLA AAPL MSFT AMZN GOOGL GOOG META AMD INTC NFLX BABA AVGO ORCL SMCI PLTR HOOD COIN MSTR MRVL CRWD PANW SNOW SHOP PYPL UBER ABNB BKNG MAR HLT DAL UAL AAL LUV FDX UPS CAT HON MMM LMT RTX NOC GD CRM ADBE CSCO ACN IBM TXN AMAT LRCX KLAC ASML ADI NXPI MCHP CDNS SNPS INTU FTNT ZS DDOG TEAM WDAY RBLX DKNG MARA RIOT CLSK HUT BITF TSM SAP NVO AZN SHEL BP SONY MU WDC SKHYNIX SKHY SNDK SPCX OPENAI ANTHROPIC ARM SQ JPM BAC WFC GS BLK SCHW AXP UNH JNJ LLY ABBV MRK PFE TMO ABT DHR BMY AMGN GILD CVS MDT HD LOW COST WMT TGT MCD SBUX NKE DIS PEP PG PM MO XOM CVX COP SLB EOG JD PDD BIDU NIO XPEV RIVN LCID SPY QQQ DIA IWM VOO VTI VEA VWO GLD SLV USO UNG TLT IEF LQD HYG XLF XLK XLE XLV XLI XLY XLP XLU XLB XLRE SOXL SOXS TQQQ SQQQ UPRO SPXU UVXY VIXY ARKK EWY EEM EFA ITA DRAM SPX NDX DJI VIX XAU XAG XPT XPD WTI BRENT USOIL UKOIL NATGAS CL BZ EUR GBP JPY AUD CAD CHF NZD SAMSUNG CRCL NBIS SNXX RKLB KORU AXTI AAOI DELL CBRS CRWV IREN GLW COHR FRHC BMNR ASTS MRNA DJT USAR LITE TENCENT XIAOMI HYUNDAI ZHONGJI MINIMAX UNITREE NAS100 SPX500 AUS200 US2000 JPN225 SOFTBANK LENOVO MEITUAN MOUTAI KIOXIA POPMART KUAISHOU DANGOTE NEURALINK ANDURIL KALSHI POLYMARKET GBPUSD EURUSD USDBRL HSCHKD BEIGENE SAMSUNGEM LGELECTRONICS CAMBRICON FUTUON EOPTOLINK ACCELINK SKSQUARE LUXSHARE SUNGROW WUXIBIO WUXIAPPTEC MONTAGE UBTECH WINBOND').split(' '));
 const NATIVE_COINS=new Set(('BTC ETH SOL BNB XRP ADA DOGE TRX LTC BCH XLM DOT AVAX ATOM NEAR FIL ETC XMR ZEC DASH HBAR ALGO VET ICP APT SUI SEI TIA TON KAS EGLD FLOW XTZ EOS NEO IOTA MIOTA RUNE KAVA CELO MINA ZIL ONT QTUM ICX WAVES BSV XEC KDA STX AR LUNA LUNC FTM KSM GLMR MOVR ASTR INJ OSMO AKT SCRT JUNO CRO THETA ONE XDC HNT CORE CFX KAIA KLAY STRAX ZEN BTG RVN DGB SYS NANO XNO IOTX ONE CSPR EWT ROSE OASIS WAXP FIO HIVE STEEM TAO HYPE MON BERA POL').split(' '));
 function classifyAsset(symbol){
   const sym=String(symbol||'').trim().toUpperCase().replace(/_?USDT$/,'');
@@ -451,12 +487,35 @@ const ASSET_INFO={
   coin:{type:'coin',label:'COIN',noun:'Coin',nounLower:'coin',plural:'coins'},
   token:{type:'token',label:'TOKEN',noun:'Token',nounLower:'token',plural:'tokens'},
   stock:{type:'stock',label:'STOCK / TradeFi',noun:'Stock/TradeFi',nounLower:'stock/TradeFi instrument',plural:'stocks/TradeFi instruments'}};
+// TradeFi subtypes so ETFs/indexes/commodities/forex are named by their own
+// kind ("ETF SPY", "Commodity XAU", "Forex pair EURUSD"), not all "stock".
+const TRADEFI_SUBTYPES={
+  etf:new Set(('SPY QQQ DIA IWM VOO VTI VEA VWO GLD SLV USO UNG TLT IEF LQD HYG XLF XLK XLE XLV XLI XLY XLP XLU XLB XLRE SOXL SOXS TQQQ SQQQ UPRO SPXU UVXY VIXY ARKK EWY EEM EFA ITA DRAM KORU SNXX').split(' ')),
+  index:new Set(('SPX NDX DJI VIX NAS100 SPX500 AUS200 US2000 JPN225').split(' ')),
+  commodity:new Set(('XAU XAG XPT XPD WTI BRENT USOIL UKOIL NATGAS CL BZ').split(' ')),
+  forex:new Set(('EUR GBP JPY AUD CAD CHF NZD GBPUSD EURUSD USDBRL').split(' '))};
+const SUBTYPE_INFO={
+  stock:{subtype:'stock',label:'STOCK / TradeFi',noun:'Stock/TradeFi',nounLower:'stock/TradeFi instrument'},
+  etf:{subtype:'etf',label:'ETF / TradeFi',noun:'ETF',nounLower:'ETF'},
+  index:{subtype:'index',label:'INDEX / TradeFi',noun:'Index',nounLower:'index'},
+  commodity:{subtype:'commodity',label:'COMMODITY / TradeFi',noun:'Commodity',nounLower:'commodity'},
+  forex:{subtype:'forex',label:'FOREX / TradeFi',noun:'Forex pair',nounLower:'forex pair'}};
+function classifySubtype(symbol){
+  const sym=String(symbol||'').trim().toUpperCase().replace(/_?USDT$/,'');
+  if(classifyAsset(sym)!=='stock')return classifyAsset(sym);
+  const base=(sym.length>3&&/[BX]$/.test(sym)&&STOCK_TRADEFI.has(sym.slice(0,-1)))?sym.slice(0,-1):sym;
+  for(const [sub,set] of Object.entries(TRADEFI_SUBTYPES))if(set.has(base))return sub;
+  return 'stock';
+}
 function assetInfo(symbol,row){
-  const t=row&&ASSET_INFO[row.assetType]?row.assetType:classifyAsset(symbol||(row&&row.symbol));
-  return ASSET_INFO[t];
+  const sym=symbol||(row&&row.symbol);
+  const t=row&&ASSET_INFO[row.assetType]?row.assetType:classifyAsset(sym);
+  if(t!=='stock')return{...ASSET_INFO[t],subtype:t};
+  const sub=(row&&SUBTYPE_INFO[row.assetSubtype])?row.assetSubtype:classifySubtype(sym);
+  return{type:'stock',plural:'stocks/TradeFi instruments',...SUBTYPE_INFO[sub]};
 }
 function assetFields(symbol){const a=assetInfo(symbol);
-  return{assetType:a.type,assetLabel:a.label,assetNoun:a.noun};}
+  return{assetType:a.type,assetSubtype:a.subtype,assetLabel:a.label,assetNoun:a.noun};}
 // Notification text: always named by type — "Stock/TradeFi QCOM",
 // "Token EDEN", "Coin BTC" — never "coin QCOM".
 function assetAlertText(category,row){
@@ -490,16 +549,20 @@ async function getJSON(url,timeoutMs=10000){
   }
   throw lastErr&&lastErr.name==='AbortError'?new Error('Upstream data request timed out — please retry.'):lastErr;
 }
-const _cache=new Map();const inflight=new Map();
+const _cache=new Map();const inflight=new Map();const errorCooldown=new Map();
 async function cached(key,ttl,fn){
   const hit=_cache.get(key);if(hit&&Date.now()-hit.t<ttl)return hit.v;
   if(inflight.has(key))return inflight.get(key); // dedupe concurrent identical work
+  const cool=errorCooldown.get(key);
+  if(cool&&Date.now()-cool.t<10000)throw cool.e; // upstream failing: back off 10s
   const p=(async()=>{const v=await fn();
     if(v!=null){_cache.set(key,{t:Date.now(),v});
       if(_cache.size>300)for(const k of _cache.keys()){_cache.delete(k);if(_cache.size<=250)break;}}
     return v;})();
   inflight.set(key,p);
-  try{return await p;}finally{inflight.delete(key);}
+  try{const v=await p;errorCooldown.delete(key);return v;}
+  catch(e){errorCooldown.set(key,{t:Date.now(),e});throw e;}
+  finally{inflight.delete(key);}
 }
 async function perpTickers(){return cached('perp',60000,async()=>{
   const rows=await getJSON(`${GATE}/futures/usdt/tickers`);const out={};
@@ -515,7 +578,12 @@ async function spotTickers(){return cached('spot',60000,async()=>{
     for(const r of rows){if(!r.currency_pair.endsWith('_USDT'))continue;const sym=r.currency_pair.slice(0,-5);if(isFiltered(sym))continue;
       out[sym]={symbol:sym,...assetFields(sym),price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.quote_volume,coinVolume:+r.base_volume,spot:true,spotSource:'Gate.io (Binance unreachable from this region)'};}
     return out;}});}
-async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spotTickers()]);const map={};
+async function allCoins(){
+  const [perpR,spotR]=await Promise.allSettled([perpTickers(),spotTickers()]);
+  if(perpR.status==='rejected'&&spotR.status==='rejected')throw perpR.reason;
+  const perp=perpR.status==='fulfilled'?perpR.value:{};
+  const spot=spotR.status==='fulfilled'?spotR.value:{};
+  const map={};
   for(const s of Object.values(spot))map[s.symbol]={...s};
   for(const p of Object.values(perp)){const s=map[p.symbol];
     // Price/volume/change from whichever market is more liquid; funding only exists on perps.
@@ -537,17 +605,20 @@ function marketContext(coins){
   return{btcChange24h:btc?btc.change24h:null,breadthPct,medianChange24h,regime,
     basis:'BTC 24h move + share of top-50 crypto instruments (coins/tokens, stocks excluded) by volume up in 24h (live ticker breadth)'};
 }
+const INTERVAL_MINUTES={'15m':15,'1h':60,'4h':240,'1d':1440};
 async function candles(symbol,interval,limit=200){
   if(!/^[A-Z0-9]{1,20}$/.test(symbol))throw new Error('Invalid symbol');
-  const ttl=interval==='15m'?45000:120000;
-  return cached(`candles-${symbol}-${interval}-${limit}`,ttl,async()=>{
-  try{const rows=await getJSON(`${GATE}/futures/usdt/candlesticks?contract=${symbol}_USDT&interval=${interval}&limit=${limit}`);
+  const fetchLimit=interval==='1d'?1000:200;
+  const ttl=interval==='15m'?45000:interval==='1h'?90000:interval==='4h'?180000:600000;
+  const d=await cached(`candles-${symbol}-${interval}`,ttl,async()=>{
+  try{const rows=await getJSON(`${GATE}/futures/usdt/candlesticks?contract=${symbol}_USDT&interval=${interval}&limit=${fetchLimit}`,6000);
     if(Array.isArray(rows)&&rows.length>=30)return{source:'Gate.io USDT perpetual',candles:rows.map(r=>({t:r.t,o:+r.o,h:+r.h,l:+r.l,c:+r.c,volume:+r.v,quoteVolume:+r.sum})).filter(c=>c.c>0)};}
   catch(e){if(e.status===429)throw e;/* fall through to spot */}
-  const rows=await getJSON(`${GATE}/spot/candlesticks?currency_pair=${symbol}_USDT&interval=${interval}&limit=${limit}`);
+  const rows=await getJSON(`${GATE}/spot/candlesticks?currency_pair=${symbol}_USDT&interval=${interval}&limit=${fetchLimit}`,6000);
   if(!Array.isArray(rows)||!rows.length)throw new Error(`No candle data for ${symbol}`);
   return{source:'Gate.io spot',candles:rows.map(r=>({t:+r[0],quoteVolume:+r[1],c:+r[2],h:+r[3],l:+r[4],o:+r[5],volume:+r[6]})).filter(c=>c.c>0)};
   });
+  return{source:d.source,candles:d.candles.slice(-limit)};
 }
 
 // Real taker pressure: Gate.io contract_stats lsr_taker = taker long/short
@@ -576,16 +647,16 @@ async function analyzeSymbol(symbol,tf='4h'){
   const coins=resolved.coins;const meta=coins.find(c=>c.symbol===symbol)||null;
   const market=marketContext(coins);
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
-    high24h:meta?meta.high24h:null,market};
+    high24h:meta?meta.high24h:null,market,livePrice:meta?meta.price:null};
   const [main,taker,...tfData]=await Promise.all([candles(symbol,tf),takerPressure(symbol),
     ...['15m','1h','4h','1d'].map(t=>t===tf?Promise.resolve(null):candles(symbol,t,150).catch(()=>null))]);
   const timeframes={};const mtf=[];
   ['15m','1h','4h','1d'].forEach((t,i)=>{const d=t===tf?main:tfData[i];if(!d)return;
-    try{const r=analyzeCandles(d.candles,{...ctx,
+    try{const r=analyzeCandles(d.candles,{...ctx,intervalMinutes:INTERVAL_MINUTES[t],
         takerBuyingPct:taker&&taker[t]?taker[t].takerBuyingPct:null,
         takerRatio:taker&&taker[t]?taker[t].takerRatio:null});
       timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk,pressure:r.pressure};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
-  const result=analyzeCandles(main.candles,{...ctx,mtf,
+  const result=analyzeCandles(main.candles,{...ctx,mtf,intervalMinutes:INTERVAL_MINUTES[tf],
     takerBuyingPct:taker&&taker[tf]?taker[tf].takerBuyingPct:null,
     takerRatio:taker&&taker[tf]?taker[tf].takerRatio:null});
   const wAvg=pairs=>{let n=0,d=0;for(const [v,w] of pairs)if(v!=null){n+=v*w;d+=w;}return d?Math.round(n/d):null;};
@@ -606,7 +677,7 @@ async function scanPool(n=36){const coins=await allCoins();const top=coins.slice
 async function mapLimit(items,limit,fn){const out=[];let i=0;await Promise.all(Array.from({length:limit},async()=>{while(i<items.length){const idx=i++;try{out[idx]=await fn(items[idx]);}catch(e){out[idx]=null;}}}));return out.filter(Boolean);}
 async function marketScan(){const pool=await scanPool(36);
   const market=marketContext(await allCoins().catch(()=>[]));
-  const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',150);
+  const rows=await mapLimit(pool,10,async c=>{const d=await candles(c.symbol,'4h',150);
     const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h,market});
     const reasons=[...(r.reversalRisk.triggered?[r.reversalRisk.message]:[]),
       ...(r.pressure&&r.pressure.dominant!=='balanced'?[r.pressure.verdict]:[]),
@@ -623,7 +694,7 @@ async function levelWatchRaw(){const pool=await scanPool(36);
   try{const watch=JSON.parse(localStorage.getItem('watchlist')||'[]');
     const coins=await allCoins();
     for(const s of watch)if(!pool.some(c=>c.symbol===s)){const c=coins.find(x=>x.symbol===s);if(c)pool.push(c);}}catch(e){}
-  const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',200);
+  const rows=await mapLimit(pool,10,async c=>{const d=await candles(c.symbol,'4h',200);
     const st=levelState(d.candles);if(!st||!st.states.length)return null;
     const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h});
     return{symbol:c.symbol,...assetFields(c.symbol),price:st.price,reversalRisk:r.reversalRisk,change24h:c.change24h,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,funding:c.funding,
@@ -698,19 +769,19 @@ function earlyCandidates(coins,nowMs=Date.now()){
     .sort((a,b)=>b.change24h-a.change24h);
   const gainRank=new Map(byGain.map((c,i)=>[c.symbol,i+1]));
   const modest=liquid.filter(c=>c.change24h>=0.5&&c.change24h<=12&&(c.usdtVolume||0)>=50000)
-    .sort((a,b)=>b.change24h-a.change24h).slice(0,40);
+    .sort((a,b)=>b.change24h-a.change24h).slice(0,28);
   const quietBand=liquid.filter(c=>(c.usdtVolume||0)<=5000000&&c.change24h>=-5&&c.change24h<=10)
-    .sort((a,b)=>(b.usdtVolume||0)-(a.usdtVolume||0)).slice(0,40);
+    .sort((a,b)=>(b.usdtVolume||0)-(a.usdtVolume||0)).slice(0,28);
   const dead=liquid.filter(c=>(c.usdtVolume||0)<=1000000&&Math.abs(c.change24h)<5)
     .sort((a,b)=>a.symbol.localeCompare(b.symbol));
-  const offset=dead.length?(Math.floor(nowMs/600000)*32)%dead.length:0; // rotate every 10-min check
-  const rotating=dead.length<=32?dead:[...dead.slice(offset,offset+32),...dead.slice(0,Math.max(0,offset+32-dead.length))];
+  const offset=dead.length?(Math.floor(nowMs/600000)*24)%dead.length:0; // rotate every 10-min check
+  const rotating=dead.length<=24?dead:[...dead.slice(offset,offset+24),...dead.slice(0,Math.max(0,offset+24-dead.length))];
   const seen=new Set(),pool=[];
   for(const c of[...modest,...quietBand,...rotating])
     if(!seen.has(c.symbol)){seen.add(c.symbol);pool.push(c);}
   return{pool,gainRank,deadListed:dead.length};
 }
-function scoreEarly(coin,candles,gainRank){
+function scoreEarly(coin,candles,gainRank,opts={}){
   if(!candles||candles.length<40)return null;
   const qv=candles.map(c=>c.quoteVolume||c.volume*c.c);
   const closed=candles.slice(0,-1),cqv=qv.slice(0,-1);
@@ -718,8 +789,12 @@ function scoreEarly(coin,candles,gainRank){
   if(prior.length<24)return null;
   const base=Math.max(_median(prior),avg(prior)*0.5,1);
   const lastClosed=cqv[cqv.length-1],forming=qv[qv.length-1];
-  const peakCandle=Math.max(lastClosed,forming);
-  const spike=peakCandle/base,spikeClosed=lastClosed/base,spikeForming=forming/base;
+  const lastT=candles[candles.length-1].t,nowSec=(opts.nowMs||Date.now())/1000;
+  const elapsed=(isFinite(lastT)&&lastT>1e9)?_clamp((nowSec-lastT)/900,0,1):null;
+  const formingEst=(elapsed!=null&&elapsed>=0.2&&elapsed<1)
+    ?forming*Math.min(1/elapsed,3):forming;
+  const peakCandle=Math.max(lastClosed,formingEst);
+  const spike=peakCandle/base,spikeClosed=lastClosed/base,spikeForming=formingEst/base;
   const recent3=cqv.slice(-3).reduce((s,x)=>s+x,0),prior3=cqv.slice(-6,-3).reduce((s,x)=>s+x,0);
   const acceleration=prior3>0?recent3/prior3:0;
   const priorDailyEst=base*96;
@@ -737,7 +812,7 @@ function scoreEarly(coin,candles,gainRank){
   const whaleScore=(whaleSize?1:_clamp(whaleMultiple/8,0,0.8))*15;
   const earlyScore=Math.round(spikeScore+accelScore+quietScore+priceScore+whaleScore);
   const reasons=[];
-  reasons.push(`15m volume ${spike.toFixed(1)}x its quiet 15m average (${forming>=lastClosed?'still-forming':'just-closed'} candle $${Math.round(peakCandle).toLocaleString()})`);
+  reasons.push(`15m volume ${spike.toFixed(1)}x its quiet 15m average (${formingEst>=lastClosed?'still-forming (volume scaled to full-candle estimate)':'just-closed'} candle $${Math.round(peakCandle).toLocaleString()})`);
   if(acceleration>=1.8)reasons.push(`Volume accelerating: last 3 closed 15m candles ${acceleration.toFixed(1)}x the 3 before`);
   if(whaleSize)reasons.push(`Whale-size volume: $${Math.round(maxCandle4).toLocaleString()} in one 15m candle (${whaleMultiple.toFixed(1)}x its quiet average) — volume proxy only, not verified whale-wallet tracking`);
   reasons.push(`Was quiet: ~$${Math.round(priorDailyEst).toLocaleString()}/day baseline volume; price move so far ${change24h>=0?'+':''}${change24h.toFixed(2)}% in 24h, ${move1h>=0?'+':''}${move1h.toFixed(2)}% in the last hour`);
@@ -760,12 +835,12 @@ const EARLY_RULES='Early activity: dead/quiet listed instruments — coins, toke
 
 async function revivalScanRaw(){const coins=await allCoins();
   const earlySel=earlyCandidates(coins);
-  const {pool,gainRank}=revivalCandidates(coins,40);
+  const {pool,gainRank}=revivalCandidates(coins,32);
   const [earlyRows,rows]=await Promise.all([
-    mapLimit(earlySel.pool,8,async c=>{const d=await candles(c.symbol,'15m',120);
+    mapLimit(earlySel.pool,12,async c=>{const d=await candles(c.symbol,'15m',120);
       const r=scoreEarly(c,d.candles,earlySel.gainRank.get(c.symbol));
       return r?{...r,source:d.source}:null;}),
-    mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'1d',200);
+    mapLimit(pool,10,async c=>{const d=await candles(c.symbol,'1d',200);
       const r=scoreRevival(c,d.candles,gainRank.get(c.symbol));
       return r?{...r,source:d.source}:null;})]);
   const early=earlyList(earlyRows);
@@ -1181,9 +1256,11 @@ function historyStats(daily){
 }
 /* Volume-required-for-target estimate + futures liquidation calculator.
    Both are transparent approximations, not guarantees / not financial advice. */
-function median(a){if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);return s[Math.floor(s.length/2)];}
+function median(a){if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);
+  const m=Math.floor(s.length/2);return s.length%2?s[m]:(s[m-1]+s[m])/2;}
 function quantile(a,q){if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);
-  return s[clamp(Math.floor(q*s.length),0,s.length-1)];}
+  const pos=clamp(q,0,1)*(s.length-1),lo=Math.floor(pos),hi=Math.ceil(pos);
+  return lo===hi?s[lo]:s[lo]+(s[hi]-s[lo])*(pos-lo);}
 const qvOf=c=>c.quoteVolume||(c.volume||0)*c.c;
 
 /* Estimate volume needed for a target price move.
@@ -1209,7 +1286,7 @@ function volumeTargets(daily,price,meta){
   function impactCoefficients(direction){
     const out=[];
     const start=Math.max(1,daily.length-180);
-    for(let i=start;i<daily.length;i++){
+    for(let i=start;i<daily.length-1;i++){ // exclude still-forming last daily candle (partial volume)
       const prev=daily[i-1].c,cur=daily[i].c,v=qvOf(daily[i]);
       if(!(prev>0&&cur>0&&v>0&&quietAvg>0))continue;
       const r=Math.log(cur/prev),multiple=v/quietAvg;
@@ -1223,7 +1300,7 @@ function volumeTargets(daily,price,meta){
   function modelFor(direction){
     const coeffs=impactCoefficients(direction);
     // Fallback: typical daily move (std of log returns) at ~1x quiet volume.
-    const rets=[];for(let i=Math.max(1,daily.length-60);i<daily.length;i++)
+    const rets=[];for(let i=Math.max(1,daily.length-60);i<daily.length-1;i++)
       if(daily[i].c>0&&daily[i-1].c>0)rets.push(Math.log(daily[i].c/daily[i-1].c));
     const mean=rets.reduce((a,b)=>a+b,0)/(rets.length||1);
     const sd=Math.sqrt(rets.reduce((a,r)=>a+(r-mean)**2,0)/(rets.length||1))||0.02;
@@ -1419,6 +1496,7 @@ function deepAnalysis(input){
   const taker=input.takerPressure||null;
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
     high24h:meta?meta.high24h:null,market:input.market||null,
+    intervalMinutes:240,livePrice:meta?meta.price:null,nowMs:now.getTime(),
     takerBuyingPct:taker&&taker['4h']?taker['4h'].takerBuyingPct:null,
     takerRatio:taker&&taker['4h']?taker['4h'].takerRatio:null};
   const base=analyzeCandles(candles4h,ctx);
@@ -1426,7 +1504,7 @@ function deepAnalysis(input){
   // (EDEN-type top: 4h trend still up, 15m already distributing).
   let shortRev=null,shortPressure=null;
   if(input.candles15m&&input.candles15m.length>=30){
-    try{const r15=analyzeCandles(input.candles15m,{...ctx,
+    try{const r15=analyzeCandles(input.candles15m,{...ctx,intervalMinutes:15,
       takerBuyingPct:taker&&taker['15m']?taker['15m'].takerBuyingPct:null,
       takerRatio:taker&&taker['15m']?taker['15m'].takerRatio:null});
       shortRev=r15.reversalRisk;shortPressure=r15.pressure;}catch(e){}}
@@ -1470,8 +1548,8 @@ function deepAnalysis(input){
       `Latest hourly volume ${whale.latestHourVsMedian}× median (whale-size proxy) with 1d move ${perf.change1dPct}%${rev.triggered?' — heavy volume while price falls from the high reads as distribution, not accumulation':''}`);
   // Market-wide dynamics: BTC/breadth regime + CoinGecko global market.
   if(input.market&&(input.market.btcChange24h!=null||input.market.breadthPct!=null))
-    adjust(clamp(Math.round((input.market.btcChange24h||0)/2+
-      ((input.market.breadthPct??50)-50)/15),-4,4),
+    adjust(clamp(Math.round(((input.market.btcChange24h||0)/2+
+      ((input.market.breadthPct??50)-50)/15)/2),-2,2), // halved: market regime is already a base signal
       `Market regime: BTC 24h ${input.market.btcChange24h==null?'—':input.market.btcChange24h.toFixed(2)+'%'}, breadth ${input.market.breadthPct==null?'—':input.market.breadthPct.toFixed(0)+'% of top-50 up'} (${input.market.regime})`);
   const global=input.marketGlobal||null;
   if(global&&global.marketCapChange24hPct!=null)
@@ -1493,8 +1571,8 @@ function deepAnalysis(input){
   const fundingInfo=base.fundingInfo||null;
   if(fundingInfo&&Math.abs(meta.funding)>=0.0003){
     const mag=Math.abs(meta.funding)>=0.0005?null:1;
-    const pts=meta.funding>0?-(mag??3)
-      :(rev.ret3Pct<0?-(mag??2):(mag??2));
+    const pts=meta.funding>0?-(mag??2)
+      :(rev.ret3Pct<0?-(mag??1):(mag??1));
     adjust(pts,
       `Funding fee drag & crowding: ${fundingInfo.ratePct.toFixed(4)}% per ${fundingInfo.intervalHours}h (${fundingInfo.annualizedPct>=0?'+':''}${fundingInfo.annualizedPct.toFixed(1)}% annualized if unchanged) — ${fundingInfo.payer} pay ${fundingInfo.receiver}, crowding ${fundingInfo.crowding}: ${fundingInfo.interpretation}. Typical drag: $100 margin at 20x pays about $${fundingInfo.typicalDrag.payerCostPerIntervalUsdt.toFixed(2)} per interval (${fundingInfo.typicalDrag.payerCostPctOfMarginPerInterval}% of margin, ~$${fundingInfo.typicalDrag.payerCostPerDayUsdt.toFixed(2)}/day) for the paying side. Rate resets each interval and can flip.`);}
   if(fundamentals&&fundamentals.athChangePct!=null&&fundamentals.athChangePct>=-10)
@@ -1519,6 +1597,14 @@ function deepAnalysis(input){
     const extraPenalty=Math.max(0,rev.penaltyPoints-(base.reversalRisk.triggered?base.reversalRisk.penaltyPoints:0));
     if(extraPenalty>0)adjust(-extraPenalty,
       `Short-term exhaustion guardrail (15m): ${rev.message}`);
+  }
+  const adjTotal=adjustments.reduce((s,x)=>s+x.points,0);
+  if(Math.abs(adjTotal)>14){
+    const scale=14/Math.abs(adjTotal);
+    for(const x of adjustments)x.points=Math.round(x.points*scale);
+    const scaledTotal=adjustments.reduce((s,x)=>s+x.points,0);
+    adjustments.push({points:0,text:`Adjustment budget applied: correlated adjustments totalled ${adjTotal>0?'+':''}${adjTotal} points and were scaled to ${scaledTotal>0?'+':''}${scaledTotal} (cap ±14) to avoid double-counting the same move.`});
+    evidence=base.bullish+scaledTotal;
   }
   evidence=Math.round(clamp(evidence,5,95));
   if(rev.triggered)evidence=Math.min(evidence,rev.bullishCap);
@@ -1613,7 +1699,8 @@ async function fundamentals(symbol){
   });}catch(e){return null;}
 }
 async function openInterest(symbol){
-  try{const rows=await getJSON(`${GATE}/futures/usdt/tickers?contract=${symbol}_USDT`);
+  try{return await cached('oi-'+symbol,60000,async()=>{
+    const rows=await getJSON(`${GATE}/futures/usdt/tickers?contract=${symbol}_USDT`);
     const t=Array.isArray(rows)?rows[0]:null;if(!t||!t.total_size)return null;
     const contract=await getJSON(`${GATE}/futures/usdt/contracts/${symbol}_USDT`).catch(()=>null);
     const mult=contract?+contract.quanto_multiplier:null;
@@ -1621,7 +1708,7 @@ async function openInterest(symbol){
       coinAmount:mult?Math.round(+t.total_size*mult):null,
       usdtApprox:(mult&&t.last)?Math.round(+t.total_size*mult*+t.last):null,
       longUsers:contract?contract.long_users:null,shortUsers:contract?contract.short_users:null};
-  }catch(e){return null;}
+  });}catch(e){return null;}
 }
 async function marketGlobal(symbol){
   // CoinGecko free public API, verified CORS * with a github.io Origin
@@ -1668,11 +1755,11 @@ async function deepSymbol(rawSymbol){
     fundamentals(symbol),openInterest(symbol),marketGlobal(symbol),takerPressure(symbol)]);
   const market=marketContext(coinList);
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
-    high24h:meta?meta.high24h:null,market};
+    high24h:meta?meta.high24h:null,market,livePrice:meta?meta.price:null};
   const timeframes={};
   await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{
     const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:t==='15m'&&candles15m?candles15m:await candles(symbol,t,150);
-    const r=analyzeCandles(d.candles,{...ctx,
+    const r=analyzeCandles(d.candles,{...ctx,intervalMinutes:INTERVAL_MINUTES[t],
       takerBuyingPct:taker&&taker[t]?taker[t].takerBuyingPct:null,
       takerRatio:taker&&taker[t]?taker[t].takerRatio:null});
     timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk,pressure:r.pressure};}catch(e){}}));
@@ -1687,6 +1774,7 @@ async function deepSymbol(rawSymbol){
 const $=s=>document.querySelector(s);
 const fmt=n=>{if(n==null||!isFinite(n))return '—';const a=Math.abs(n);return a>=1000?Number(n).toLocaleString(undefined,{maximumFractionDigits:2}):a>=1?Number(n).toFixed(4):a>=0.01?Number(n).toFixed(6):Number(n).toPrecision(4);};
 const safeParse=(key,fallback)=>{try{const v=JSON.parse(localStorage.getItem(key)||'null');return v==null?fallback:v;}catch(e){return fallback;}};
+const safeSet=(key,value)=>{try{localStorage.setItem(key,typeof value==='string'?value:JSON.stringify(value));}catch(e){}};
 const validSym=s=>/^[A-Z0-9]{1,20}$/.test(s||'');
 const money=n=>(n==null||!isFinite(n))?'—':(n<0?'-$':'$')+Math.abs(Number(n)).toLocaleString(undefined,{maximumFractionDigits:Math.abs(n)<1?4:0});
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1753,14 +1841,15 @@ let analyzeSeq=0;
 async function runAnalyze(sym){const seq=++analyzeSeq;
   sym=(sym||$('#symbol').value).trim().toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
   if(!validSym(sym)&&!/^[A-Z0-9 ]{2,30}$/.test(sym)){$('#result').textContent='Enter a valid instrument symbol or name, e.g. BTC, bitcoin, EDEN or NVDA.';return;}
-  $('#result').textContent='Analyzing '+sym+'…';
+  $('#result').setAttribute('aria-busy','true');if(!$('#result').innerHTML.trim())$('#result').textContent='Analyzing '+sym+'…';
   try{const d=await analyzeSymbol(sym,$('#tf').value);if(seq!==analyzeSeq)return;
-    $('#symbol').value=d.symbol;recent=[d.symbol,...recent.filter(x=>x!==d.symbol)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
+    $('#symbol').value=d.symbol;recent=[d.symbol,...recent.filter(x=>x!==d.symbol)].slice(0,10);safeSet('recent',recent);renderRecent();
     const m=d.meta||{};
     const ladder=(rows,cls)=>rows.map(r=>`<tr><td>${fmt(r.price)}</td><td class="${cls}">${r.chance}%</td><td>${r.touches?r.touches+' touches':'ATR step'}</td></tr>`).join('');
     $('#result').innerHTML=`
     <h2>${esc(assetName(d.symbol,d))}/USDT — ${fmt(d.price)} ${assetBadge(d.symbol,d)} <span class="badge">${esc(d.source)}</span></h2>
     <div class="bar"><div class="bull" style="width:${d.bullish}%">Bullish ${d.bullish}%</div><div class="bear" style="width:${d.bearish}%">Bearish ${d.bearish}%</div></div>
+    ${d.dataQuality&&d.dataQuality.warning?`<p class="sub">${esc(d.dataQuality.warning)} Price source: ${esc(d.dataQuality.priceSource)}.</p>`:''}
     ${d.reversalRisk&&d.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(d.reversalRisk.message)}</div>`:''}
     ${d.shortTerm&&d.trend?`<p><b>Short-term (15m/1h): Bullish ${d.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${d.trend.bullish}%</b><br><span class="sub">${esc(d.shortTerm.basis)} · ${esc(d.trend.basis)}</span></p>`:''}
     ${pressureHtml(d.pressure,d.pressureByTimeframe,d.symbol)}
@@ -1773,10 +1862,11 @@ async function runAnalyze(sym){const seq=++analyzeSeq;
     Timeframes: ${Object.entries(d.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · ')}</p>
     <div class="grid"><div><h3>Bullish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderUp,'pos')}</table></div>
     <div><h3>Bearish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderDown,'neg')}</table></div></div>
+    <p class="sub">${esc(d.ladderNote||'')}</p>
     <h3>Signals (${d.signals.length})</h3><table><tr><th>Signal</th><th>Lean</th><th>Points</th><th>Detail</th></tr>
     ${d.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${s.points!=null?(s.points>=0?'+':'')+s.points:'—'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
     <p class="sub">${esc(d.disclaimer)}</p>`;
-  }catch(e){$('#result').textContent='Error: '+e.message;}
+  }catch(e){if(seq===analyzeSeq)$('#result').textContent='Error: '+e.message;}finally{if(seq===analyzeSeq)$('#result').removeAttribute('aria-busy');}
 }
 $('#analyze-form').onsubmit=e=>{e.preventDefault();runAnalyze();};
 $('#tf').onchange=()=>runAnalyze();
@@ -1784,7 +1874,7 @@ $('#tf').onchange=()=>runAnalyze();
 // Watchlist + breakout alerts feed (saved in your browser)
 let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];watch=[...new Set(watch.filter(s=>validSym(s)))].slice(0,50);
 let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];alerts=alerts.filter(a=>a&&validSym(a.symbol)).slice(0,100);
-function saveWatch(){localStorage.setItem('watchlist',JSON.stringify(watch));renderWatch();}
+function saveWatch(){safeSet('watchlist',watch);renderWatch();}
 function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${esc(s)}')">${esc(s)} ${assetBadge(s)}</span><button onclick="removeWatch('${esc(s)}')">×</button>`).join(' '):'No instruments yet — add one from the Analyzer tab.';
   $('#alerts').innerHTML=alerts.length?alerts.slice(0,20).map(a=>`<div class="card"><b>${esc(assetName(a.symbol,a))}</b> ${assetBadge(a.symbol,a)} broke ${esc(a.kind)} at ${fmt(a.levelPrice)} — volume ${a.volumeMultiple}× average (${a.volumeConfirmed?'confirmed':'low / unconfirmed'}), ${a.touches} touches. <span class="sub">${esc(a.time)}</span></div>`).join(''):'No breakout alerts yet. Open Level Watch or press Refresh — new confirmed breaks of watchlist and most-traded instruments are saved here.';}
 window.analyze=sym=>{document.querySelector('[data-tab=analyzer]').click();runAnalyze(sym);};
@@ -1793,14 +1883,14 @@ $('#watch-add').onclick=()=>{const s=$('#symbol').value.trim().toUpperCase().rep
 
 // Level Watch
 let levelsBusy=false,levelsLoadedAt=0;
-async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&&Date.now()-levelsLoadedAt<60000)return;levelsBusy=true;$('#levels').textContent='Scanning…';
+async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&&Date.now()-levelsLoadedAt<60000)return;levelsBusy=true;$('#levels').setAttribute('aria-busy','true');if(!$('#levels').innerHTML.trim())$('#levels').textContent='Scanning…';
   try{const d=await levelWatch();
     // save new breaks to the alerts feed
     let changed=false;
     for(const item of d.justBroke){const key=item.symbol+item.state.kind+Number(item.state.levelPrice).toPrecision(6);
       if(!alerts.some(a=>a.key===key)){alerts.unshift({key,symbol:item.symbol,kind:item.state.levelType,levelPrice:item.state.levelPrice,
         volumeMultiple:item.state.volumeMultiple,volumeConfirmed:item.state.volumeConfirmed,touches:item.state.touches,time:new Date().toLocaleString()});changed=true;}}
-    if(changed)localStorage.setItem('alerts',JSON.stringify(alerts.slice(0,100)));
+    if(changed)safeSet('alerts',alerts.slice(0,100));
     renderWatch();
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Instrument</th><th>Price</th><th>Level</th><th>Distance</th><th>Volume</th><th>Bullish</th><th>RSI</th></tr>
       ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${assetBadge(r.symbol,r)}</td><td>${fmt(r.price)}</td>
@@ -1809,19 +1899,19 @@ async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&
       <td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
     levelsLoadedAt=Date.now();$('#levels').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} instruments.</p>`+
       table('Just broke strong support / resistance',d.justBroke)+table('Retesting a broken level',d.retesting)+table('Near a strong level',d.nearLevel);
-  }catch(e){$('#levels').innerHTML='Error: '+esc(e.message)+' <button onclick="loadLevels(true)">Retry</button>';}finally{levelsBusy=false;}}
+  }catch(e){$('#levels').innerHTML='Error: '+esc(e.message)+' <button onclick="loadLevels(true)">Retry</button>';}finally{levelsBusy=false;$('#levels').removeAttribute('aria-busy');}}
 window.loadLevels=loadLevels;$('#levels-refresh').onclick=()=>loadLevels(true);
 
 // Market Scan
 let scanBusy=false,scanLoadedAt=0;
-async function loadScan(force){if(scanBusy)return;if(!force&&scanLoadedAt&&Date.now()-scanLoadedAt<60000)return;scanBusy=true;$('#scan').textContent='Scanning…';
+async function loadScan(force){if(scanBusy)return;if(!force&&scanLoadedAt&&Date.now()-scanLoadedAt<60000)return;scanBusy=true;$('#scan').setAttribute('aria-busy','true');if(!$('#scan').innerHTML.trim())$('#scan').textContent='Scanning…';
   try{const d=await marketScanCached();
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Instrument</th><th>Price</th><th>24h</th><th>Bullish</th><th>RSI</th><th>Funding</th><th>Reasons</th></tr>
       ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${assetBadge(r.symbol,r)}</td><td>${fmt(r.price)}</td>
       <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h.toFixed(2)}%</td><td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td>
       <td>${r.funding==null?'—':(r.funding*100).toFixed(4)+'%'}</td><td>${r.reasons.map(esc).join('<br>')}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
     scanLoadedAt=Date.now();$('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} instruments.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
-  }catch(e){$('#scan').innerHTML='Error: '+esc(e.message)+' <button onclick="loadScan(true)">Retry</button>';}finally{scanBusy=false;}}
+  }catch(e){$('#scan').innerHTML='Error: '+esc(e.message)+' <button onclick="loadScan(true)">Retry</button>';}finally{scanBusy=false;$('#scan').removeAttribute('aria-busy');}}
 window.loadScan=loadScan;$('#scan-refresh').onclick=()=>loadScan(true);
 
 // All Instruments (coins, tokens, stocks/TradeFi)
@@ -2011,7 +2101,7 @@ async function loadRevival(notify){
   if(revivalBusy)return;
   if(!notify&&lastRevivalCheck&&Date.now()-lastRevivalCheck<60000)return; // tab revisit: reuse fresh scan
   revivalBusy=true;
-  if(!notify)$('#revival').textContent='Scanning dead/quiet instruments for first 15m volume/activity…';
+  if(!notify&&!$('#revival').innerHTML.trim())$('#revival').textContent='Scanning dead/quiet instruments for first 15m volume/activity…';
   lastRevivalCheck=Date.now();
   try{const d=await revivalScan(); renderRevival(d); await checkNewCoinAlerts(d);}
   catch(e){console.error('Revival check failed:',e);if(!notify)$('#revival').innerHTML='Error: '+esc(e.message)+' <button onclick="loadRevival(true)">Retry</button>';}

@@ -30,16 +30,20 @@ async function getJSON(url,timeoutMs=10000){
   }
   throw lastErr&&lastErr.name==='AbortError'?new Error('Upstream data request timed out — please retry.'):lastErr;
 }
-const cache=new Map();const inflight=new Map();
+const cache=new Map();const inflight=new Map();const errorCooldown=new Map();
 async function cached(key,ttl,fn){
   const hit=cache.get(key);if(hit&&Date.now()-hit.t<ttl)return hit.v;
   if(inflight.has(key))return inflight.get(key); // dedupe concurrent identical work
+  const cool=errorCooldown.get(key);
+  if(cool&&Date.now()-cool.t<10000)throw cool.e; // upstream failing: back off 10s, do not hammer
   const p=(async()=>{const v=await fn();
     if(v!=null){cache.set(key,{t:Date.now(),v});
       if(cache.size>300)for(const k of cache.keys()){cache.delete(k);if(cache.size<=250)break;}}
     return v;})();
   inflight.set(key,p);
-  try{return await p;}finally{inflight.delete(key);}
+  try{const v=await p;errorCooldown.delete(key);return v;}
+  catch(e){errorCooldown.set(key,{t:Date.now(),e});throw e;}
+  finally{inflight.delete(key);}
 }
 
 async function perpTickers(){return cached('perp',60000,async()=>{
@@ -56,7 +60,12 @@ async function spotTickers(){return cached('spot',60000,async()=>{
     for(const r of rows){if(!r.currency_pair.endsWith('_USDT'))continue;const sym=r.currency_pair.slice(0,-5);if(isFiltered(sym))continue;
       out[sym]={symbol:sym,...assetFields(sym),price:+r.last,change24h:+r.change_percentage,high24h:+r.high_24h||null,low24h:+r.low_24h||null,usdtVolume:+r.quote_volume,coinVolume:+r.base_volume,spot:true,spotSource:'Gate.io (Binance unreachable from this region)'};}
     return out;}});}
-async function allCoins(){const [perp,spot]=await Promise.all([perpTickers(),spotTickers()]);const map={};
+async function allCoins(){
+  const [perpR,spotR]=await Promise.allSettled([perpTickers(),spotTickers()]);
+  if(perpR.status==='rejected'&&spotR.status==='rejected')throw perpR.reason;
+  const perp=perpR.status==='fulfilled'?perpR.value:{};
+  const spot=spotR.status==='fulfilled'?spotR.value:{};
+  const map={};
   for(const s of Object.values(spot))map[s.symbol]={...s};
   for(const p of Object.values(perp)){const s=map[p.symbol];
     // Price/volume/change from whichever market is more liquid; funding only exists on perps.
@@ -77,18 +86,25 @@ function marketContext(coins){
   return{btcChange24h:btc?btc.change24h:null,breadthPct,medianChange24h,regime,
     basis:'BTC 24h move + share of top-50 crypto instruments (coins/tokens, stocks excluded) by volume up in 24h (live ticker breadth)'};
 }
+const INTERVAL_MINUTES={'15m':15,'1h':60,'4h':240,'1d':1440};
 async function candles(symbol,interval,limit=200){
   if(!/^[A-Z0-9]{1,20}$/.test(symbol))throw new Error('Invalid symbol');
-  const ttl=interval==='15m'?45000:120000;
-  return cached(`candles-${symbol}-${interval}-${limit}`,ttl,async()=>{
-  try{const rows=await getJSON(`${GATE}/futures/usdt/candlesticks?contract=${symbol}_USDT&interval=${interval}&limit=${limit}`);
+  // One normalized fetch per symbol/interval (200 candles, 1000 daily),
+  // sliced per caller — scan/levels/deep/analyze no longer refetch the
+  // same candles at different limits. TTL by interval: daily candles are
+  // reused across revival scans instead of refetched every 90s.
+  const fetchLimit=interval==='1d'?1000:200;
+  const ttl=interval==='15m'?45000:interval==='1h'?90000:interval==='4h'?180000:600000;
+  const d=await cached(`candles-${symbol}-${interval}`,ttl,async()=>{
+  try{const rows=await getJSON(`${GATE}/futures/usdt/candlesticks?contract=${symbol}_USDT&interval=${interval}&limit=${fetchLimit}`,6000);
     if(Array.isArray(rows)&&rows.length>=30)return{source:'Gate.io USDT perpetual',candles:rows.map(r=>({t:r.t,o:+r.o,h:+r.h,l:+r.l,c:+r.c,volume:+r.v,quoteVolume:+r.sum})).filter(c=>c.c>0)};}
   catch(e){if(e.status===429)throw e;/* fall through to spot */}
-  const rows=await getJSON(`${GATE}/spot/candlesticks?currency_pair=${symbol}_USDT&interval=${interval}&limit=${limit}`);
+  const rows=await getJSON(`${GATE}/spot/candlesticks?currency_pair=${symbol}_USDT&interval=${interval}&limit=${fetchLimit}`,6000);
   // Gate spot rows: [timestamp, quoteVolume, close, high, low, open, baseVolume]
   if(!Array.isArray(rows)||!rows.length)throw new Error(`No candle data for ${symbol}`);
   return{source:'Gate.io spot',candles:rows.map(r=>({t:+r[0],quoteVolume:+r[1],c:+r[2],h:+r[3],l:+r[4],o:+r[5],volume:+r[6]})).filter(c=>c.c>0)};
   });
+  return{source:d.source,candles:d.candles.slice(-limit)};
 }
 
 // Real taker pressure: Gate.io contract_stats lsr_taker = taker long/short
@@ -116,18 +132,18 @@ async function analyze(symbol,tf='4h'){
   const coins=await allCoins().catch(()=>[]);const meta=coins.find(c=>c.symbol===symbol)||null;
   const market=marketContext(coins);
   const ctx={funding:meta?meta.funding:null,change24h:meta?meta.change24h:null,
-    high24h:meta?meta.high24h:null,market};
+    high24h:meta?meta.high24h:null,market,livePrice:meta?meta.price:null};
   const [main,taker,...tfData]=await Promise.all([candles(symbol,tf),takerPressure(symbol),
     ...['15m','1h','4h','1d'].map(t=>t===tf?Promise.resolve(null):candles(symbol,t,150).catch(()=>null))]);
   const timeframes={};const mtf=[];
   ['15m','1h','4h','1d'].forEach((t,i)=>{const d=t===tf?main:tfData[i];if(!d)return;
-    try{const r=analyzeCandles(d.candles,{...ctx,
+    try{const r=analyzeCandles(d.candles,{...ctx,intervalMinutes:INTERVAL_MINUTES[t],
         takerBuyingPct:taker&&taker[t]?taker[t].takerBuyingPct:null,
         takerRatio:taker&&taker[t]?taker[t].takerRatio:null});
       timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk,pressure:r.pressure};mtf.push({tf:t,bullish:r.bullish});}catch(e){}});
   // MTF agreement is scored inside analyzeCandles (it used to be appended
   // after scoring, so it never affected the bullish %).
-  const result=analyzeCandles(main.candles,{...ctx,mtf,
+  const result=analyzeCandles(main.candles,{...ctx,mtf,intervalMinutes:INTERVAL_MINUTES[tf],
     takerBuyingPct:taker&&taker[tf]?taker[tf].takerBuyingPct:null,
     takerRatio:taker&&taker[tf]?taker[tf].takerRatio:null});
   // Short-term (15m/1h) vs trend (4h/1d) split from the timeframe reads.
@@ -150,7 +166,7 @@ async function mapLimit(items,limit,fn){const out=[];let i=0;await Promise.all(A
 
 async function marketScan(){const pool=await scanPool(36);
   const market=marketContext(await allCoins().catch(()=>[]));
-  const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',150);
+  const rows=await mapLimit(pool,10,async c=>{const d=await candles(c.symbol,'4h',150);
     const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h,market});
     const reasons=[...(r.reversalRisk.triggered?[r.reversalRisk.message]:[]),
       ...(r.pressure&&r.pressure.dominant!=='balanced'?[r.pressure.verdict]:[]),
@@ -164,7 +180,7 @@ async function marketScan(){const pool=await scanPool(36);
 async function levelWatch(watchSymbols=[]){const pool=await scanPool(36);
   if(watchSymbols.length){const coins=await allCoins();
     for(const sym of watchSymbols)if(!pool.some(c=>c.symbol===sym)){const c=coins.find(x=>x.symbol===sym);if(c)pool.push(c);}}
-  const rows=await mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'4h',200);
+  const rows=await mapLimit(pool,10,async c=>{const d=await candles(c.symbol,'4h',200);
     const st=levelState(d.candles);if(!st||!st.states.length)return null;
     const r=analyzeCandles(d.candles,{funding:c.funding,change24h:c.change24h,high24h:c.high24h});
     return{symbol:c.symbol,...assetFields(c.symbol),price:st.price,reversalRisk:r.reversalRisk,change24h:c.change24h,bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,funding:c.funding,
@@ -181,12 +197,12 @@ async function levelWatch(watchSymbols=[]){const pool=await scanPool(36);
 async function revivalScan(){const coins=await allCoins();
   // Early first: 15m spike scan of quiet coins, before they become gainers.
   const earlySel=earlyCandidates(coins);
-  const {pool,gainRank}=revivalCandidates(coins,40);
+  const {pool,gainRank}=revivalCandidates(coins,32);
   const [earlyRows,rows]=await Promise.all([
-    mapLimit(earlySel.pool,8,async c=>{const d=await candles(c.symbol,'15m',120);
+    mapLimit(earlySel.pool,12,async c=>{const d=await candles(c.symbol,'15m',120);
       const r=scoreEarly(c,d.candles,earlySel.gainRank.get(c.symbol));
       return r?{...r,source:d.source}:null;}),
-    mapLimit(pool,6,async c=>{const d=await candles(c.symbol,'1d',200);
+    mapLimit(pool,10,async c=>{const d=await candles(c.symbol,'1d',200);
       const r=scoreRevival(c,d.candles,gainRank.get(c.symbol));
       return r?{...r,source:d.source}:null;})]);
   const early=earlyList(earlyRows);
@@ -215,7 +231,8 @@ async function fundamentals(symbol){
   });}catch(e){return null;}
 }
 async function openInterest(symbol){
-  try{const rows=await getJSON(`${GATE}/futures/usdt/tickers?contract=${symbol}_USDT`);
+  try{return await cached('oi-'+symbol,60000,async()=>{
+    const rows=await getJSON(`${GATE}/futures/usdt/tickers?contract=${symbol}_USDT`);
     const t=Array.isArray(rows)?rows[0]:null;if(!t||!t.total_size)return null;
     const contract=await getJSON(`${GATE}/futures/usdt/contracts/${symbol}_USDT`).catch(()=>null);
     const mult=contract?+contract.quanto_multiplier:null;
@@ -223,7 +240,7 @@ async function openInterest(symbol){
       coinAmount:mult?Math.round(+t.total_size*mult):null,
       usdtApprox:(mult&&t.last)?Math.round(+t.total_size*mult*+t.last):null,
       longUsers:contract?contract.long_users:null,shortUsers:contract?contract.short_users:null};
-  }catch(e){return null;}
+  });}catch(e){return null;}
 }
 async function marketGlobal(symbol){
   // CoinGecko free public API, verified CORS * with a github.io Origin
@@ -279,7 +296,7 @@ async function deep(rawSymbol){
   const timeframes={};
   await Promise.all(['15m','1h','4h','1d'].map(async t=>{try{
     const d=t==='4h'?main:t==='1d'?{candles:daily.candles.slice(-200)}:t==='15m'&&candles15m?candles15m:await candles(symbol,t,150);
-    const r=analyzeCandles(d.candles,{...ctx,
+    const r=analyzeCandles(d.candles,{...ctx,intervalMinutes:INTERVAL_MINUTES[t],livePrice:meta?meta.price:null,
       takerBuyingPct:taker&&taker[t]?taker[t].takerBuyingPct:null,
       takerRatio:taker&&taker[t]?taker[t].takerRatio:null});
     timeframes[t]={bullish:r.bullish,bearish:r.bearish,rsi:r.rsi,shortTerm:r.shortTerm,trend:r.trend,reversalRisk:r.reversalRisk,pressure:r.pressure};}catch(e){}}));
@@ -290,6 +307,7 @@ async function deep(rawSymbol){
   return{...result,...assetFields(symbol),source:main.source,resolvedFrom:resolvedFrom||null};
 }
 
+const staticCache=new Map();
 const MIME={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.webmanifest':'application/manifest+json','.json':'application/json','.svg':'image/svg+xml'};
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -302,11 +320,15 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(code,{...headers,'Content-Encoding':'gzip','Content-Length':gz.length,Vary:'Accept-Encoding'});
       return res.end(gz);}
     res.writeHead(code,{...headers,'Content-Length':buf.length});res.end(buf);};
-  const json=(code,obj)=>send(code,'application/json',JSON.stringify(obj));
+  const json=(code,obj)=>send(code,'application/json',JSON.stringify(obj),{'Cache-Control':'no-store'});
   if(req.method!=='GET'&&req.method!=='HEAD')return json(405,{error:'method not allowed'});
   try{
-    if(url.pathname==='/api/coins'){const coins=await allCoins();const counts={coin:0,token:0,stock:0};for(const c of coins)counts[classifyAsset(c.symbol)]++;
-      return json(200,{coins,counts,note:'Binance spot USDT pairs (Gate.io spot fallback where Binance is unreachable) plus USDT perpetuals mirrored via Gate.io. Every instrument is classified and badged as COIN, TOKEN or STOCK / TradeFi (best-effort from symbol lists) — stocks are never called coins. Stablecoins and leveraged tokens are filtered out.'});}
+    if(url.pathname==='/api/coins'){const all=await allCoins();const counts={coin:0,token:0,stock:0};const subtypes={};
+      for(const c of all){counts[classifyAsset(c.symbol)]++;subtypes[c.assetSubtype]=(subtypes[c.assetSubtype]||0)+1;}
+      const coins=all.map(c=>({symbol:c.symbol,assetType:c.assetType,assetSubtype:c.assetSubtype,price:c.price,
+        change24h:c.change24h,high24h:c.high24h,low24h:c.low24h,usdtVolume:c.usdtVolume,coinVolume:c.coinVolume,
+        funding:c.funding??null,perp:!!c.perp,spot:!!c.spot}));
+      return json(200,{coins,counts,subtypes,note:'Binance spot USDT pairs (Gate.io spot fallback where Binance is unreachable) plus USDT perpetuals mirrored via Gate.io. Every instrument is classified and badged as COIN, TOKEN or STOCK / TradeFi (best-effort from symbol lists) — stocks are never called coins. Stablecoins and leveraged tokens are filtered out.'});}
     if(url.pathname==='/api/analyze'){const {symbol:sym}=await resolveSymbol(url.searchParams.get('symbol')||'BTC');
       const tf=['15m','1h','4h','1d'].includes(url.searchParams.get('tf'))?url.searchParams.get('tf'):'4h';
       return json(200,await analyze(sym,tf));}
@@ -323,7 +345,10 @@ const server=http.createServer(async(req,res)=>{
     if(!(full.startsWith(publicDir+path.sep)))return send(404,'text/plain','Not found');
     let stat;try{stat=await fs.promises.stat(full);}catch(e){return send(404,'text/plain','Not found');}
     if(!stat.isFile())return send(404,'text/plain','Not found');
-    const body=await fs.promises.readFile(full);
+    const cachedFile=staticCache.get(full);
+    const body=(cachedFile&&cachedFile.mtimeMs===stat.mtimeMs)?cachedFile.body
+      :await fs.promises.readFile(full);
+    if(!cachedFile||cachedFile.mtimeMs!==stat.mtimeMs)staticCache.set(full,{mtimeMs:stat.mtimeMs,body});
     return send(200,MIME[path.extname(full)]||'text/plain',body,
       file==='sw.js'?{'Cache-Control':'no-cache','Service-Worker-Allowed':'/'}
       :file==='index.html'?{'Cache-Control':'no-cache'}

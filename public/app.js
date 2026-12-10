@@ -2,12 +2,13 @@
 const $=s=>document.querySelector(s);
 const fmt=n=>{if(n==null||!isFinite(n))return '—';const a=Math.abs(n);return a>=1000?Number(n).toLocaleString(undefined,{maximumFractionDigits:2}):a>=1?Number(n).toFixed(4):a>=0.01?Number(n).toFixed(6):Number(n).toPrecision(4);};
 const safeParse=(key,fallback)=>{try{const v=JSON.parse(localStorage.getItem(key)||'null');return v==null?fallback:v;}catch(e){return fallback;}};
+const safeSet=(key,value)=>{try{localStorage.setItem(key,typeof value==='string'?value:JSON.stringify(value));}catch(e){}};
 const validSym=s=>/^[A-Z0-9]{1,20}$/.test(s||'');
 const money=n=>(n==null||!isFinite(n))?'—':(n<0?'-$':'$')+Math.abs(Number(n)).toLocaleString(undefined,{maximumFractionDigits:Math.abs(n)<1?4:0});
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // ASSET-TYPE-START (pure logic, no DOM — unit-tested in Node; mirrored in
 // public/app.js and docs/app.js, keep the three copies in sync)
-const STOCK_TRADEFI=new Set(('NVDA QCOM TSLA AAPL MSFT AMZN GOOGL GOOG META AMD INTC NFLX BABA AVGO ORCL SMCI PLTR HOOD COIN MSTR MRVL CRWD PANW SNOW SHOP PYPL UBER ABNB BKNG MAR HLT DAL UAL AAL LUV FDX UPS CAT HON MMM LMT RTX NOC GD CRM ADBE CSCO ACN IBM TXN AMAT LRCX KLAC ASML ADI NXPI MCHP CDNS SNPS INTU FTNT ZS DDOG TEAM WDAY RBLX DKNG MARA RIOT CLSK HUT BITF TSM SAP NVO AZN SHEL BP SONY MU WDC STX SKHYNIX SKHY SNDK SPCX OPENAI ANTHROPIC ARM SQ JPM BAC WFC GS BLK SCHW AXP UNH JNJ LLY ABBV MRK PFE TMO ABT DHR BMY AMGN GILD CVS MDT HD LOW COST WMT TGT MCD SBUX NKE DIS PEP PG PM MO XOM CVX COP SLB EOG JD PDD BIDU NIO XPEV RIVN LCID SPY QQQ DIA IWM VOO VTI VEA VWO GLD SLV USO UNG TLT IEF LQD HYG XLF XLK XLE XLV XLI XLY XLP XLU XLB XLRE SOXL SOXS TQQQ SQQQ UPRO SPXU UVXY VIXY ARKK EWY EEM EFA ITA DRAM SPX NDX DJI VIX XAU XAG XPT XPD WTI BRENT USOIL UKOIL NATGAS CL BZ EUR GBP JPY AUD CAD CHF NZD SAMSUNG CRCL NBIS SNXX RKLB KORU AXTI AAOI DELL CBRS CRWV IREN GLW COHR FRHC BMNR ASTS MRNA DJT USAR LITE TENCENT XIAOMI HYUNDAI ZHONGJI MINIMAX UNITREE NAS100 SPX500 AUS200 US2000 JPN225 SOFTBANK LENOVO MEITUAN MOUTAI KIOXIA POPMART KUAISHOU DANGOTE NEURALINK ANDURIL KALSHI POLYMARKET GBPUSD EURUSD USDBRL HSCHKD BEIGENE SAMSUNGEM LGELECTRONICS CAMBRICON FUTUON EOPTOLINK ACCELINK SKSQUARE LUXSHARE SUNGROW WUXIBIO WUXIAPPTEC MONTAGE UBTECH WINBOND').split(' '));
+const STOCK_TRADEFI=new Set(('NVDA QCOM TSLA AAPL MSFT AMZN GOOGL GOOG META AMD INTC NFLX BABA AVGO ORCL SMCI PLTR HOOD COIN MSTR MRVL CRWD PANW SNOW SHOP PYPL UBER ABNB BKNG MAR HLT DAL UAL AAL LUV FDX UPS CAT HON MMM LMT RTX NOC GD CRM ADBE CSCO ACN IBM TXN AMAT LRCX KLAC ASML ADI NXPI MCHP CDNS SNPS INTU FTNT ZS DDOG TEAM WDAY RBLX DKNG MARA RIOT CLSK HUT BITF TSM SAP NVO AZN SHEL BP SONY MU WDC SKHYNIX SKHY SNDK SPCX OPENAI ANTHROPIC ARM SQ JPM BAC WFC GS BLK SCHW AXP UNH JNJ LLY ABBV MRK PFE TMO ABT DHR BMY AMGN GILD CVS MDT HD LOW COST WMT TGT MCD SBUX NKE DIS PEP PG PM MO XOM CVX COP SLB EOG JD PDD BIDU NIO XPEV RIVN LCID SPY QQQ DIA IWM VOO VTI VEA VWO GLD SLV USO UNG TLT IEF LQD HYG XLF XLK XLE XLV XLI XLY XLP XLU XLB XLRE SOXL SOXS TQQQ SQQQ UPRO SPXU UVXY VIXY ARKK EWY EEM EFA ITA DRAM SPX NDX DJI VIX XAU XAG XPT XPD WTI BRENT USOIL UKOIL NATGAS CL BZ EUR GBP JPY AUD CAD CHF NZD SAMSUNG CRCL NBIS SNXX RKLB KORU AXTI AAOI DELL CBRS CRWV IREN GLW COHR FRHC BMNR ASTS MRNA DJT USAR LITE TENCENT XIAOMI HYUNDAI ZHONGJI MINIMAX UNITREE NAS100 SPX500 AUS200 US2000 JPN225 SOFTBANK LENOVO MEITUAN MOUTAI KIOXIA POPMART KUAISHOU DANGOTE NEURALINK ANDURIL KALSHI POLYMARKET GBPUSD EURUSD USDBRL HSCHKD BEIGENE SAMSUNGEM LGELECTRONICS CAMBRICON FUTUON EOPTOLINK ACCELINK SKSQUARE LUXSHARE SUNGROW WUXIBIO WUXIAPPTEC MONTAGE UBTECH WINBOND').split(' '));
 const NATIVE_COINS=new Set(('BTC ETH SOL BNB XRP ADA DOGE TRX LTC BCH XLM DOT AVAX ATOM NEAR FIL ETC XMR ZEC DASH HBAR ALGO VET ICP APT SUI SEI TIA TON KAS EGLD FLOW XTZ EOS NEO IOTA MIOTA RUNE KAVA CELO MINA ZIL ONT QTUM ICX WAVES BSV XEC KDA STX AR LUNA LUNC FTM KSM GLMR MOVR ASTR INJ OSMO AKT SCRT JUNO CRO THETA ONE XDC HNT CORE CFX KAIA KLAY STRAX ZEN BTG RVN DGB SYS NANO XNO IOTX ONE CSPR EWT ROSE OASIS WAXP FIO HIVE STEEM TAO HYPE MON BERA POL').split(' '));
 function classifyAsset(symbol){
   const sym=String(symbol||'').trim().toUpperCase().replace(/_?USDT$/,'');
@@ -24,12 +25,35 @@ const ASSET_INFO={
   coin:{type:'coin',label:'COIN',noun:'Coin',nounLower:'coin',plural:'coins'},
   token:{type:'token',label:'TOKEN',noun:'Token',nounLower:'token',plural:'tokens'},
   stock:{type:'stock',label:'STOCK / TradeFi',noun:'Stock/TradeFi',nounLower:'stock/TradeFi instrument',plural:'stocks/TradeFi instruments'}};
+// TradeFi subtypes so ETFs/indexes/commodities/forex are named by their own
+// kind ("ETF SPY", "Commodity XAU", "Forex pair EURUSD"), not all "stock".
+const TRADEFI_SUBTYPES={
+  etf:new Set(('SPY QQQ DIA IWM VOO VTI VEA VWO GLD SLV USO UNG TLT IEF LQD HYG XLF XLK XLE XLV XLI XLY XLP XLU XLB XLRE SOXL SOXS TQQQ SQQQ UPRO SPXU UVXY VIXY ARKK EWY EEM EFA ITA DRAM KORU SNXX').split(' ')),
+  index:new Set(('SPX NDX DJI VIX NAS100 SPX500 AUS200 US2000 JPN225').split(' ')),
+  commodity:new Set(('XAU XAG XPT XPD WTI BRENT USOIL UKOIL NATGAS CL BZ').split(' ')),
+  forex:new Set(('EUR GBP JPY AUD CAD CHF NZD GBPUSD EURUSD USDBRL').split(' '))};
+const SUBTYPE_INFO={
+  stock:{subtype:'stock',label:'STOCK / TradeFi',noun:'Stock/TradeFi',nounLower:'stock/TradeFi instrument'},
+  etf:{subtype:'etf',label:'ETF / TradeFi',noun:'ETF',nounLower:'ETF'},
+  index:{subtype:'index',label:'INDEX / TradeFi',noun:'Index',nounLower:'index'},
+  commodity:{subtype:'commodity',label:'COMMODITY / TradeFi',noun:'Commodity',nounLower:'commodity'},
+  forex:{subtype:'forex',label:'FOREX / TradeFi',noun:'Forex pair',nounLower:'forex pair'}};
+function classifySubtype(symbol){
+  const sym=String(symbol||'').trim().toUpperCase().replace(/_?USDT$/,'');
+  if(classifyAsset(sym)!=='stock')return classifyAsset(sym);
+  const base=(sym.length>3&&/[BX]$/.test(sym)&&STOCK_TRADEFI.has(sym.slice(0,-1)))?sym.slice(0,-1):sym;
+  for(const [sub,set] of Object.entries(TRADEFI_SUBTYPES))if(set.has(base))return sub;
+  return 'stock';
+}
 function assetInfo(symbol,row){
-  const t=row&&ASSET_INFO[row.assetType]?row.assetType:classifyAsset(symbol||(row&&row.symbol));
-  return ASSET_INFO[t];
+  const sym=symbol||(row&&row.symbol);
+  const t=row&&ASSET_INFO[row.assetType]?row.assetType:classifyAsset(sym);
+  if(t!=='stock')return{...ASSET_INFO[t],subtype:t};
+  const sub=(row&&SUBTYPE_INFO[row.assetSubtype])?row.assetSubtype:classifySubtype(sym);
+  return{type:'stock',plural:'stocks/TradeFi instruments',...SUBTYPE_INFO[sub]};
 }
 function assetFields(symbol){const a=assetInfo(symbol);
-  return{assetType:a.type,assetLabel:a.label,assetNoun:a.noun};}
+  return{assetType:a.type,assetSubtype:a.subtype,assetLabel:a.label,assetNoun:a.noun};}
 // Notification text: always named by type — "Stock/TradeFi QCOM",
 // "Token EDEN", "Coin BTC" — never "coin QCOM".
 function assetAlertText(category,row){
@@ -58,7 +82,8 @@ function assetCountsText(rows){
   return `${rows.length} instruments (${c.coin} coins, ${c.token} tokens, ${c.stock} stocks/TradeFi)`;
 }
 
-async function api(path){const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),45000);
+async function api(path,externalSignal){const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),45000);
+  if(externalSignal){if(externalSignal.aborted)ctrl.abort();else externalSignal.addEventListener('abort',()=>ctrl.abort(),{once:true});}
   try{const r=await fetch(path,{signal:ctrl.signal});const text=await r.text();
     let j=null;try{j=JSON.parse(text);}catch(e){}
     if(!r.ok)throw new Error((j&&j.error)||('Request failed ('+r.status+') — please retry.'));
@@ -112,18 +137,19 @@ function pressureHtml(p,byTf,symbol){
 // Analyzer
 let recent=safeParse('recent',['BTC']);if(!Array.isArray(recent))recent=['BTC'];recent=recent.filter(s=>validSym(s)).slice(0,10);if(!recent.length)recent=['BTC'];
 function renderRecent(){$('#recent').innerHTML=recent.map(s=>`<button class="chip" onclick="analyze('${esc(s)}')">${esc(s)}</button>`).join('');}
-let analyzeSeq=0;
-async function analyze(sym){const seq=++analyzeSeq;
+let analyzeSeq=0,analyzeAbort=null;
+async function analyze(sym){const seq=++analyzeSeq;if(analyzeAbort)analyzeAbort.abort();analyzeAbort=new AbortController();
   sym=(sym||$('#symbol').value).trim().toUpperCase().replace(/USDT$/,'');$('#symbol').value=sym;
   if(!validSym(sym)&&!/^[A-Z0-9 ]{2,30}$/.test(sym)){$('#result').textContent='Enter a valid instrument symbol or name, e.g. BTC, bitcoin, EDEN or NVDA.';return;}
-  $('#result').textContent='Analyzing '+sym+'…';
-  try{const d=await api(`/api/analyze?symbol=${encodeURIComponent(sym)}&tf=${$('#tf').value}`);if(seq!==analyzeSeq)return;
-    $('#symbol').value=d.symbol;recent=[d.symbol,...recent.filter(x=>x!==d.symbol)].slice(0,10);localStorage.setItem('recent',JSON.stringify(recent));renderRecent();
+  $('#result').setAttribute('aria-busy','true');if(!$('#result').innerHTML.trim())$('#result').textContent='Analyzing '+sym+'…';
+  try{const d=await api(`/api/analyze?symbol=${encodeURIComponent(sym)}&tf=${$('#tf').value}`,analyzeAbort.signal);if(seq!==analyzeSeq)return;
+    $('#symbol').value=d.symbol;recent=[d.symbol,...recent.filter(x=>x!==d.symbol)].slice(0,10);safeSet('recent',recent);renderRecent();
     const m=d.meta||{};
     const ladder=(rows,cls)=>rows.map(r=>`<tr><td>${fmt(r.price)}</td><td class="${cls}">${r.chance}%</td><td>${r.touches?r.touches+' touches':'ATR step'}</td></tr>`).join('');
     $('#result').innerHTML=`
     <h2>${esc(assetName(d.symbol,d))}/USDT — ${fmt(d.price)} ${assetBadge(d.symbol,d)} <span class="badge">${esc(d.source)}</span></h2>
     <div class="bar"><div class="bull" style="width:${d.bullish}%">Bullish ${d.bullish}%</div><div class="bear" style="width:${d.bearish}%">Bearish ${d.bearish}%</div></div>
+    ${d.dataQuality&&d.dataQuality.warning?`<p class="sub">${esc(d.dataQuality.warning)} Price source: ${esc(d.dataQuality.priceSource)}.</p>`:''}
     ${d.reversalRisk&&d.reversalRisk.triggered?`<div class="warn" role="alert"><b>Warning — top-gainer reversal risk.</b> ${esc(d.reversalRisk.message)}</div>`:''}
     ${d.shortTerm&&d.trend?`<p><b>Short-term (15m/1h): Bullish ${d.shortTerm.bullish}%</b> · <b>Trend (4h/1d): Bullish ${d.trend.bullish}%</b><br><span class="sub">${esc(d.shortTerm.basis)} · ${esc(d.trend.basis)}</span></p>`:''}
     ${pressureHtml(d.pressure,d.pressureByTimeframe,d.symbol)}
@@ -136,10 +162,11 @@ async function analyze(sym){const seq=++analyzeSeq;
     Timeframes: ${Object.entries(d.timeframes).map(([t,v])=>`${t} ${v.bullish}% bullish`).join(' · ')}</p>
     <div class="grid"><div><h3>Bullish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderUp,'pos')}</table></div>
     <div><h3>Bearish ladder — chance of reaching</h3><table><tr><th>Price</th><th>Chance</th><th>Basis</th></tr>${ladder(d.ladderDown,'neg')}</table></div></div>
+    <p class="sub">${esc(d.ladderNote||'')}</p>
     <h3>Signals (${d.signals.length})</h3><table><tr><th>Signal</th><th>Lean</th><th>Points</th><th>Detail</th></tr>
     ${d.signals.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.vote>0.1?'pos':s.vote<-0.1?'neg':''}">${s.vote>0.1?'Bullish':s.vote<-0.1?'Bearish':'Neutral'}</td><td>${s.points!=null?(s.points>=0?'+':'')+s.points:'—'}</td><td>${esc(s.detail)}</td></tr>`).join('')}</table>
     <p class="sub">${esc(d.disclaimer)}</p>`;
-  }catch(e){if(seq===analyzeSeq)$('#result').innerHTML='Error: '+esc(e.message)+' <button onclick="analyze()">Retry</button>';}
+  }catch(e){if(seq===analyzeSeq&&e.name!=='AbortError')$('#result').innerHTML='Error: '+esc(e.message)+' <button onclick="analyze()">Retry</button>';}finally{if(seq===analyzeSeq)$('#result').removeAttribute('aria-busy');}
 }
 const _analyzeCoin=analyze;window.analyze=sym=>{document.querySelector('[data-tab=analyzer]').click();_analyzeCoin(sym);};
 $('#analyze-form').onsubmit=e=>{e.preventDefault();analyze();};
@@ -148,7 +175,7 @@ $('#tf').onchange=()=>analyze();
 // Watchlist + breakout alerts feed (saved in your browser)
 let watch=safeParse('watchlist',[]);if(!Array.isArray(watch))watch=[];watch=[...new Set(watch.filter(s=>validSym(s)))].slice(0,50);
 let alerts=safeParse('alerts',[]);if(!Array.isArray(alerts))alerts=[];alerts=alerts.filter(a=>a&&validSym(a.symbol)).slice(0,100);
-function saveWatch(){localStorage.setItem('watchlist',JSON.stringify(watch));renderWatch();}
+function saveWatch(){safeSet('watchlist',watch);renderWatch();}
 function renderWatch(){$('#watchlist').innerHTML=watch.length?watch.map(s=>`<span class="chip" onclick="analyze('${esc(s)}')">${esc(s)} ${assetBadge(s)}</span><button onclick="removeWatch('${esc(s)}')">×</button>`).join(' '):'No instruments yet — add one from the Analyzer tab.';
   $('#alerts').innerHTML=alerts.length?alerts.slice(0,20).map(a=>`<div class="card"><b>${esc(assetName(a.symbol,a))}</b> ${assetBadge(a.symbol,a)} broke ${esc(a.kind)} at ${fmt(a.levelPrice)} — volume ${a.volumeMultiple}× average (${a.volumeConfirmed?'confirmed':'low / unconfirmed'}), ${a.touches} touches. <span class="sub">${esc(a.time)}</span></div>`).join(''):'No breakout alerts yet. Open Level Watch or press Refresh — new confirmed breaks of watchlist and most-traded instruments are saved here.';}
 window.removeWatch=s=>{watch=watch.filter(x=>x!==s);saveWatch();};
@@ -156,14 +183,14 @@ $('#watch-add').onclick=()=>{const s=$('#symbol').value.trim().toUpperCase().rep
 
 // Level Watch
 let levelsBusy=false,levelsLoadedAt=0;
-async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&&Date.now()-levelsLoadedAt<60000)return;levelsBusy=true;$('#levels').textContent='Scanning…';
+async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&&Date.now()-levelsLoadedAt<60000)return;levelsBusy=true;$('#levels').setAttribute('aria-busy','true');if(!$('#levels').innerHTML.trim())$('#levels').textContent='Scanning…';
   try{const d=await api('/api/levels'+(watch.length?'?watch='+encodeURIComponent(watch.join(',')):''));
     // save new breaks to the alerts feed
     let changed=false;
     for(const item of d.justBroke){const key=item.symbol+item.state.kind+Number(item.state.levelPrice).toPrecision(6);
       if(!alerts.some(a=>a.key===key)){alerts.unshift({key,symbol:item.symbol,kind:item.state.levelType,levelPrice:item.state.levelPrice,
         volumeMultiple:item.state.volumeMultiple,volumeConfirmed:item.state.volumeConfirmed,touches:item.state.touches,time:new Date().toLocaleString()});changed=true;}}
-    if(changed)localStorage.setItem('alerts',JSON.stringify(alerts.slice(0,100)));
+    if(changed)safeSet('alerts',alerts.slice(0,100));
     renderWatch();
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Instrument</th><th>Price</th><th>Level</th><th>Distance</th><th>Volume</th><th>Bullish</th><th>RSI</th></tr>
       ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${assetBadge(r.symbol,r)}</td><td>${fmt(r.price)}</td>
@@ -172,19 +199,19 @@ async function loadLevels(force){if(levelsBusy)return;if(!force&&levelsLoadedAt&
       <td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
     levelsLoadedAt=Date.now();$('#levels').innerHTML=`<p class="sub">${esc(d.rules)} Scanned ${d.scanned} instruments.</p>`+
       table('Just broke strong support / resistance',d.justBroke)+table('Retesting a broken level',d.retesting)+table('Near a strong level',d.nearLevel);
-  }catch(e){$('#levels').innerHTML='Error: '+esc(e.message)+' <button onclick="loadLevels(true)">Retry</button>';}finally{levelsBusy=false;}}
+  }catch(e){$('#levels').innerHTML='Error: '+esc(e.message)+' <button onclick="loadLevels(true)">Retry</button>';}finally{levelsBusy=false;$('#levels').removeAttribute('aria-busy');}}
 window.loadLevels=loadLevels;$('#levels-refresh').onclick=()=>loadLevels(true);
 
 // Market Scan
 let scanBusy=false,scanLoadedAt=0;
-async function loadScan(force){if(scanBusy)return;if(!force&&scanLoadedAt&&Date.now()-scanLoadedAt<60000)return;scanBusy=true;$('#scan').textContent='Scanning…';
+async function loadScan(force){if(scanBusy)return;if(!force&&scanLoadedAt&&Date.now()-scanLoadedAt<60000)return;scanBusy=true;$('#scan').setAttribute('aria-busy','true');if(!$('#scan').innerHTML.trim())$('#scan').textContent='Scanning…';
   try{const d=await api('/api/scan');
     const table=(title,rows)=>`<h3>${title} (${rows.length})</h3>`+(rows.length?`<table><tr><th>Instrument</th><th>Price</th><th>24h</th><th>Bullish</th><th>RSI</th><th>Funding</th><th>Reasons</th></tr>
       ${rows.map(r=>`<tr><td><a href="#" onclick="analyze('${esc(r.symbol)}');return false">${esc(r.symbol)}</a> ${assetBadge(r.symbol,r)}</td><td>${fmt(r.price)}</td>
       <td class="${r.change24h>=0?'pos':'neg'}">${r.change24h.toFixed(2)}%</td><td>${r.bullish}%</td><td>${r.rsi.toFixed(0)}</td>
       <td>${r.funding==null?'—':(r.funding*100).toFixed(4)+'%'}</td><td>${r.reasons.map(esc).join('<br>')}</td></tr>`).join('')}</table>`:'<p>None right now.</p>');
     scanLoadedAt=Date.now();$('#scan').innerHTML=`<p class="sub">${esc(d.note)} Scanned ${d.scanned} instruments.</p><div class="grid"><div>${table('Buying candidates',d.buying)}</div><div>${table('Selling pressure / overbought',d.selling)}</div></div>`;
-  }catch(e){$('#scan').innerHTML='Error: '+esc(e.message)+' <button onclick="loadScan(true)">Retry</button>';}finally{scanBusy=false;}}
+  }catch(e){$('#scan').innerHTML='Error: '+esc(e.message)+' <button onclick="loadScan(true)">Retry</button>';}finally{scanBusy=false;$('#scan').removeAttribute('aria-busy');}}
 window.loadScan=loadScan;$('#scan-refresh').onclick=()=>loadScan(true);
 
 // All Instruments (coins, tokens, stocks/TradeFi)
@@ -375,7 +402,7 @@ async function loadRevival(notify){
   if(revivalBusy)return;
   if(!notify&&lastRevivalCheck&&Date.now()-lastRevivalCheck<60000)return; // tab revisit: reuse fresh scan
   revivalBusy=true;
-  if(!notify)$('#revival').textContent='Scanning dead/quiet instruments for first 15m volume/activity…';
+  if(!notify&&!$('#revival').innerHTML.trim())$('#revival').textContent='Scanning dead/quiet instruments for first 15m volume/activity…';
   lastRevivalCheck=Date.now();
   try{const d=await api('/api/revival'); renderRevival(d); await checkNewCoinAlerts(d);}
   catch(e){console.error('Revival check failed:',e);if(!notify)$('#revival').innerHTML='Error: '+esc(e.message)+' <button onclick="loadRevival(true)">Retry</button>';}

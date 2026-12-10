@@ -296,8 +296,7 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
 ## API
 
 - `GET /api/coins` — all listed instruments with live price/volume, each
-  with `assetType`/`assetLabel`/`assetNoun` (coin/token/stock) and a
-  `counts` breakdown
+  with `assetType`/`assetSubtype` (coin/token/stock, plus etf/index/commodity/forex subtypes) and `counts`/`subtypes` breakdowns
 - `GET /api/analyze?symbol=BTC&tf=4h` — full probability analysis
   (`tf` is one of `15m`, `1h`, `4h`, `1d`)
 - `GET /api/scan` — buying candidates / selling pressure lists
@@ -318,7 +317,7 @@ Set `PORT` to use a different port: `PORT=8080 npm start`.
   crypto coins (BTC, ETH, SOL…), crypto tokens (EDEN, FIGHT, DODO…) and
   tokenized stock / ETF / index / commodity / FX contracts (NVDA, QCOM,
   TSLA, SPY, XAU, OPENAI…). Stock/TradeFi contracts **stay listed** but are
-  classified, badged `STOCK / TradeFi`, and named "Stock/TradeFi <symbol>"
+  classified, badged by subtype (`STOCK / TradeFi`, `ETF / TradeFi`, `COMMODITY / TradeFi`, `FOREX / TradeFi`, `INDEX / TradeFi`), and named by kind ("Stock/TradeFi NVDA", "ETF SPY", "Commodity XAU")
   in every list and notification — never called coins. Classification
   (`lib/assetType.js`, mirrored in both frontends) is **best-effort from
   symbol lists**: known stock/TradeFi tickers, a tokenized-stock suffix
@@ -392,3 +391,41 @@ MIT © Qunbar Ayyaz — see [LICENSE](LICENSE).
   every minute, API/static responses carry security headers, and only
   GET/HEAD are accepted by the Node server.
 - Run the offline checks with `npm test`.
+
+## Performance, smoothness, stability and accuracy upgrade (10 Dec 2026)
+
+- **Accuracy:** flat-market trend split fixed (read 20% bullish, now ~50% —
+  deadbands on EMA/ADX/MACD); S/R clusters anchored so a drifting chain of
+  swing points cannot merge into one level with inflated touches; ladder
+  reach chances strictly decrease with distance and state their horizon
+  (~next 20 candles; up/down can both be touched in sequence); probability
+  calibration shrinks toward 50% when signals strongly disagree or candle
+  data is stale; the still-forming candle's partial volume is scaled by
+  elapsed fraction for pressure/flow signals, data age/forming/stale state is
+  reported (`dataQuality`), and the fresher ticker price is used when it
+  agrees with the candle close (rejected if >3% away); Deep Direction
+  adjustments are budget-capped at ±14 points total (correlated adjustments
+  scaled, explained) and market/funding adjustments halved because they are
+  already base signals; volume-target model uses a proper median/interpolated
+  quantiles and excludes the forming daily candle; early-revival forming
+  15m volume is elapsed-scaled so first activity is not understated.
+- **Asset naming:** STX is the Stacks coin (was misclassified as a stock);
+  TradeFi subtypes are named by kind — ETF SPY, Commodity XAU, Forex pair
+  EURUSD, Index NAS100 — in badges, lists and notifications
+  (`assetSubtype` in the API, subtype counts on `/api/coins`).
+- **Performance/smoothness:** one normalized candle fetch per
+  symbol/interval, sliced per caller (scan/levels/deep/analyze share it —
+  Level Watch after a scan dropped from ~5.5s to ~0.4s in live testing);
+  candle TTLs by interval (15m 45s, 1h 90s, 4h 180s, 1d 600s) so revival
+  scans reuse daily candles; scan concurrency raised and candidate pools
+  trimmed (early pool ~106 → ~76 fetches, rotating dead-list coverage kept);
+  open-interest cached 60s; `/api/coins` payload slimmed; static files
+  cached in memory; tabs keep previous content while refreshing (no blank
+  flash), stale Analyzer requests are aborted, and list rendering uses CSS
+  content-visibility. Revival cold scan remains upstream-bound
+  (~15s, ~110 candle fetches at ~1s each from Gate.io) and is cached 90s.
+- **Stability:** one ticker source down (perp or spot) now degrades to the
+  other instead of failing the whole list; failing upstream keys back off
+  for 10s instead of being hammered; API responses are `no-store`;
+  localStorage writes are guarded (quota/private-mode can no longer break
+  rendering); service-worker cache bumped to v11.
